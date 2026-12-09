@@ -7,6 +7,7 @@ Regenerated once for C1 (near-equal omission blocks): only the selections of
 the last two blocks changed.
 """
 
+import re
 from pathlib import Path
 
 from debias.api import generate_slurm_job, load_debias_config
@@ -41,6 +42,8 @@ def generate_normalised(tmp_path) -> dict[str, str]:
         text = text.replace(str(tmp_path.resolve()), "<WORK>")
         text = text.replace(str(tmp_path), "<WORK>")
         text = text.replace(str(DATA_DIR), "<DATA>")
+        # Windows writes native separators; the reference files use "/".
+        text = re.sub(r"<(?:WORK|DATA)>[^\s\"'|]*", lambda m: m.group(0).replace("\\", "/"), text)
         out[path.relative_to(run_dir).as_posix()] = text
     return out
 

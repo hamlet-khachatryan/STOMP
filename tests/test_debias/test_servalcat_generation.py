@@ -139,7 +139,7 @@ def test_path_with_space_is_quoted(tmp_path, make_cfg):
     assert '--processed-dir "$PROCESSED_PATH"' in pre
     assert '--stem "$CRYSTAL_ID"' in pre
     assert '--job "$JOB_FILE"' in omit
-    assert "my work" in pre and f'"{sbatch}/preprocessing_manifest.txt"' in pre
+    assert "my work" in pre and f'"{sbatch / "preprocessing_manifest.txt"}"' in pre
 
 
 def test_omission_map_written_after_job_files(make_cfg, monkeypatch):
