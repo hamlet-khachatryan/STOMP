@@ -92,6 +92,7 @@ When multiple experiments are found the following are written to the screening r
 | `metadata/{stem}_screen_result.json` | Full per-experiment result dictionary |
 | `metadata/screen_summary_{timestamp}.json` | Run-level summary: experiment list, mean OPIA, counts |
 | `coot/{stem}_coot_view.py` | Auto-generated Coot session script per crystal |
+| `site_viewer/{stem}_k{k}_cap{cap}.html` | Site-dependence page per quantify run (`--no_site_viewer` turns these off) |
 
 ---
 
@@ -135,6 +136,7 @@ The top of the page shows run-level summary cards:
 | **Binding site** | Toggle button revealing a table of all residues within 10 Å of the ligand                    |
 | **Crystal folder** | Clickable link that opens the original crystal input directory in the file manager           |
 | **Coot** | "Copy command" button and selectable `coot --script …` command for Coot session loading |
+| **Site dependence** | Button opening the crystal's site-dependence page in a new tab ("Open", or `k{k} cap{cap}` per run when there are several); `—` when quantify wrote no table. See [Viewing site dependence](quantify.md#viewing-site-dependence) |
 
 ### Coot integration
 

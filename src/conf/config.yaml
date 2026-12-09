@@ -55,6 +55,8 @@ quantify:
   robust_maps: false             # median / MAD / robust Z maps
   z_interval: null               # null | analytic | bootstrap
   n_boot: 200                    # cycle-bootstrap resamples
+  site_dependence: true          # write {stem}_site_dependence.csv/.json for every non-polymer site
+  additives: [PEG, PGE, EDO, GOL, DMS, MES, PO4, SO4, ACT, CL, NA]  # residue names classed as additive (ions take precedence)
 
 analyse:
   shell_min: 2.0                 # distance shell (A) of the non-protein thresholds
@@ -62,3 +64,5 @@ analyse:
   profile_step: 0.2              # radial profile shells (A)
   profile_max: 1.6
   profile_directions: 64
+  site_viewer: true              # site-dependence pages and button in the screen report
+  site_viewer_open: true         # stomp-site-viewer opens the page in the browser

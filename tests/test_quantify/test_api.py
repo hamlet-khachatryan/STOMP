@@ -2,6 +2,7 @@ import pytest
 
 from quantify.api import (
     MapCapError,
+    _model_atoms,
     load_ensemble,
     never_omitted,
     resolve_map_cap,
@@ -95,3 +96,18 @@ def test_map_cap_must_hold_whole_cycles(tmp_path):
     assert resolve_map_cap(results, "target", 3, n_scheduled=6, omission_map=schedule) == 3
     with pytest.raises(MapCapError, match=r"cuts an omission cycle.*\(3, 6\)"):
         resolve_map_cap(results, "target", 4, n_scheduled=6, omission_map=schedule)
+
+
+def test_altlocs_at_one_position_are_one_site(tmp_path):
+    pdb = tmp_path / "w.pdb"
+    pdb.write_text(
+        "CRYST1   30.000   30.000   30.000  90.00  90.00  90.00 P 1           1\n"
+        "HETATM    1  O  AHOH W   9      10.000  10.000  10.000  0.50 20.00           O\n"
+        "HETATM    2  O  BHOH W   9      10.000  10.000  10.005  0.50 20.00           O\n"
+        "HETATM    3  O  CHOH W   9      13.000  10.000  10.000  0.50 20.00           O\n"
+        "END\n"
+    )
+    model = _model_atoms(pdb, {}, "atoms", [])
+    assert len(model["atoms"]) == 3
+    assert model["altlocs"] == ["AB", "C"]
+    assert model["sites"] == [0, 2]

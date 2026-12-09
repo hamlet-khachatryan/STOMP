@@ -5,6 +5,8 @@ from quantify.aggregator import (
     analytic_se_map,
     bimodality_map,
     cycle_bootstrap_snr,
+    imprint_table,
+    omission_matrix,
     persistence_map,
     robust_maps,
     solve_voxel,
@@ -92,3 +94,49 @@ def test_cycle_bootstrap_resamples_whole_cycles():
     lower, upper = cycle_bootstrap_snr(data, n_cycles=5, n_boot=50, seed=0)
     expected = data.mean() / data.std(ddof=1)
     assert np.isclose(lower[0, 0, 0], expected) and np.isclose(upper[0, 0, 0], expected)
+
+
+def _support_table_loop(values, omission_map, noise, distances):
+    # support_table as it was before imprint_table, kept as the reference
+    n_maps = len(values)
+    rows = []
+    for unit, ids in omission_map.items():
+        if unit not in distances:
+            continue
+        omitted = np.zeros(n_maps, dtype=bool)
+        omitted[[i for i in ids if i < n_maps]] = True
+        if not omitted.any() or omitted.all():
+            continue
+        b = values[~omitted].mean() - values[omitted].mean()
+        se = noise * np.sqrt(1 / omitted.sum() + 1 / (~omitted).sum())
+        t_value = float(b / se) if se > 0 else float("nan")
+        rows.append((unit, float(b), t_value, int(omitted.sum()), float(distances[unit])))
+    return sorted(rows, key=lambda r: -abs(r[1]))
+
+
+def test_support_table_matches_the_loop_it_replaced():
+    rng = np.random.default_rng(2)
+    omission = {"a": [0, 4, 8], "b": [1, 5, 9], "c": [2, 6, 10], "d": [3, 7, 11, 40], "never": [], "far": [1]}
+    values = rng.normal(size=12)
+    distances = {"a": 3.0, "b": 0.5, "c": 4.0, "d": 5.0, "never": 1.0}
+    new = support_table(values, omission, 0.3, distances)
+    old = _support_table_loop(values, omission, 0.3, distances)
+    assert [r[0] for r in new] == [r[0] for r in old]
+    assert np.allclose([r[1:] for r in new], [r[1:] for r in old])
+
+
+def test_site_dependence_flags_the_unit_that_raises_the_site():
+    rng = np.random.default_rng(3)
+    omission = {"u0": [0, 3, 6, 9], "u1": [1, 4, 7], "u2": [2, 5, 8]}
+    units = list(omission)
+    values = rng.normal(scale=0.2, size=(2, 10)) + 1.0
+    omitted = omission_matrix(omission, units, 10)
+    values[0, ~omitted[1]] += 1.0  # site 0 is held up in every map where u1 is present
+    noise = np.array([0.3, 0.3])
+
+    imprint, t_values, z_without, _ = imprint_table(values, omitted, noise)
+
+    z_site = values[0].mean() / noise[0]
+    assert imprint[0, 1] > 0
+    assert np.argmax(t_values[0]) == 1
+    assert z_without[0, 1] < z_site

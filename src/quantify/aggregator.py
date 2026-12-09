@@ -208,16 +208,53 @@ def support_table(values: np.ndarray, omission_map: dict, noise: float, distance
     """
 
     n_maps = len(values)
-    rows = []
-    for unit, ids in omission_map.items():
-        if unit not in distances:
-            continue
-        omitted = np.zeros(n_maps, dtype=bool)
-        omitted[[i for i in ids if i < n_maps]] = True
-        if not omitted.any() or omitted.all():
-            continue
-        b = values[~omitted].mean() - values[omitted].mean()
-        se = noise * np.sqrt(1 / omitted.sum() + 1 / (~omitted).sum())
-        t_value = float(b / se) if se > 0 else float("nan")
-        rows.append((unit, float(b), t_value, int(omitted.sum()), float(distances[unit])))
+    units = [unit for unit in omission_map if unit in distances]
+    omitted = omission_matrix(omission_map, units, n_maps)
+    imprint, t_values, _, n_omitted = imprint_table(values[None], omitted, np.array([noise]))
+    rows = [
+        (unit, float(imprint[0, j]), float(t_values[0, j]), int(n_omitted[j]), float(distances[unit]))
+        for j, unit in enumerate(units)
+        if 0 < n_omitted[j] < n_maps
+    ]
     return sorted(rows, key=lambda r: -abs(r[1]))
+
+
+def omission_matrix(omission_map: dict, units: list, n_maps: int) -> np.ndarray:
+    """
+    Boolean matrix (units x maps), True where the unit is omitted in maps 0 to n_maps-1
+    """
+
+    omitted = np.zeros((len(units), n_maps), dtype=bool)
+    for row, unit in enumerate(units):
+        omitted[row, [i for i in omission_map[unit] if i < n_maps]] = True
+    return omitted
+
+
+def imprint_table(values: np.ndarray, omitted: np.ndarray, noise: np.ndarray):
+    """
+    Imprint, t and Z_without of every site-unit pair at once.
+    b = mean(present) - mean(omitted), t = b / (S sqrt(1/n_omitted + 1/n_present)),
+    Z_without = (mean(values) - (1 - n_omitted/M) b) / S = mean(omitted) / S.
+    Units omitted in no map or in every map give nan or inf: callers drop them
+
+    Args:
+        values: Density at each site in each map, shape (N, M).
+        omitted: Omission matrix, shape (U, M), from omission_matrix.
+        noise: Estimator noise S at each site, shape (N,).
+
+    Returns:
+        Tuple (imprint, t, z_without, n_omitted): three (N, U) arrays and n_omitted, shape (U,).
+    """
+
+    n_maps = values.shape[1]
+    n_omitted = omitted.sum(axis=1)
+    n_present = n_maps - n_omitted
+    sum_omitted = values @ omitted.T.astype(values.dtype)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean_omitted = sum_omitted / n_omitted
+        mean_present = (values.sum(axis=1, keepdims=True) - sum_omitted) / n_present
+        imprint = mean_present - mean_omitted
+        se = noise[:, None] * np.sqrt(1 / n_omitted + 1 / n_present)
+        t_values = np.where(se > 0, imprint / se, np.nan)
+        z_without = mean_omitted / noise[:, None]
+    return imprint, t_values, z_without, n_omitted

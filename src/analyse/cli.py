@@ -1,9 +1,14 @@
+import webbrowser
+from pathlib import Path
+
 import click
 from omegaconf import OmegaConf
 from common.cli_types import MAP_CAP
 from common.config import load_config
 from analyse.api import run_analysis
 from analyse.screen_report import generate_screen_report
+from analyse.site_viewer import find_site_dependence, write_site_viewer
+from quantify.utils import find_experiments
 
 
 @click.command(name="analyse")
@@ -80,6 +85,11 @@ from analyse.screen_report import generate_screen_report
 @click.option("--profile_step", type=float, help="Spacing (A) of the radial profile shells.")
 @click.option("--profile_max", type=float, help="Largest radial profile shell (A); at least 1.6.")
 @click.option("--profile_directions", type=int, help="Directions per radial profile shell.")
+@click.option(
+    "--site_viewer/--no_site_viewer",
+    default=None,
+    help="Write the site-dependence pages and their column in the screen report (default: analyse.site_viewer).",
+)
 def analyse_cli(input_path, stem, map_path, model_path, k_factor, map_cap,
                 num_processes, significance_alpha, config, **options):
     """
@@ -144,7 +154,17 @@ def analyse_cli(input_path, stem, map_path, model_path, k_factor, map_cap,
     default=False,
     help="Open index.html in the default browser after generation.",
 )
-def screen_report_cli(input_path, open_browser):
+@click.option(
+    "--site_viewer/--no_site_viewer",
+    default=None,
+    help="Write the site-dependence pages and their column in the screen report (default: analyse.site_viewer).",
+)
+@click.option(
+    "--config",
+    type=click.Path(exists=True),
+    help="Path to external YAML configuration file (analyse: section).",
+)
+def screen_report_cli(input_path, open_browser, site_viewer, config):
     """
     (Re)generate the screen-run HTML/JSON report for a completed screening analysis.
 
@@ -158,11 +178,96 @@ def screen_report_cli(input_path, open_browser):
     The original screening project directory is inferred automatically from
     the common ancestor of input structure paths in sbatch/preprocessing_manifest.txt.
     """
+    overrides = [] if site_viewer is None else [f"analyse.site_viewer={site_viewer}"]
+    try:
+        params = OmegaConf.to_container(load_config(config, overrides).analyse)
+    except Exception as e:
+        click.echo(f"Configuration Error: {e}", err=True)
+        raise SystemExit(1)
+
     try:
         generate_screen_report(
             screening_dir=input_path,
             open_browser=open_browser,
+            site_viewer=params["site_viewer"],
         )
     except Exception as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
+
+
+@click.command(name="site-viewer")
+@click.option(
+    "--input_path",
+    "-p",
+    required=True,
+    type=click.Path(exists=True),
+    help="A {stem}_site_dependence.json, a quantify_results/k_*_cap_* run folder, or one crystal folder.",
+)
+@click.option(
+    "--k_factor",
+    "-k",
+    default=1.0,
+    type=float,
+    show_default=True,
+    help="K factor of the quantify run, used when --input_path is a crystal folder.",
+)
+@click.option(
+    "--map_cap",
+    "-c",
+    default="auto",
+    type=MAP_CAP,
+    show_default=True,
+    help="Map cap of the quantify run, used when --input_path is a crystal folder. "
+    "'auto' picks the highest cap quantified at this k.",
+)
+@click.option("--output", "-o", type=click.Path(), default=None, help="Page to write (default: next to the JSON).")
+@click.option(
+    "--open_browser/--no_open_browser",
+    default=None,
+    help="Open the page in the default browser (default: analyse.site_viewer_open).",
+)
+@click.option(
+    "--config",
+    type=click.Path(exists=True),
+    help="Path to external YAML configuration file (analyse: section).",
+)
+def site_viewer_cli(input_path, k_factor, map_cap, output, open_browser, config):
+    """
+    Write the site-dependence page of one stomp-quantify run and open it.
+    The run's JSON is embedded, so the page works from file://
+    (it needs internet only for 3Dmol.js and the fonts).
+    """
+    overrides = [] if open_browser is None else [f"analyse.site_viewer_open={open_browser}"]
+    try:
+        params = OmegaConf.to_container(load_config(config, overrides).analyse)
+    except Exception as e:
+        click.echo(f"Configuration Error: {e}", err=True)
+        raise SystemExit(1)
+
+    path = Path(input_path).resolve()
+    if path.is_file():
+        found = [path]
+    elif path.parent.name == "quantify_results":
+        found = sorted(path.glob("*_site_dependence.json"))
+    else:
+        experiments = list(find_experiments(str(path)))
+        if len(experiments) > 1:
+            names = ", ".join(e["stem"] for e in experiments)
+            click.echo(f"Error: {path} holds {len(experiments)} crystals ({names}). Point -p at one of them.", err=True)
+            raise SystemExit(1)
+        found = find_site_dependence(experiments[0], k_factor, map_cap) if experiments else []
+
+    if len(found) != 1:
+        detail = f": {', '.join(map(str, found))}" if found else ""
+        click.echo(
+            f"Error: expected one site-dependence JSON under {path}, found {len(found)}{detail}. "
+            "Run stomp-quantify (with --force for existing runs), or pass the JSON or -k/-c.",
+            err=True,
+        )
+        raise SystemExit(1)
+
+    page = write_site_viewer(found[0], output)
+    click.echo(f"Site viewer: {page}")
+    if params["site_viewer_open"]:
+        webbrowser.open(page.resolve().as_uri())

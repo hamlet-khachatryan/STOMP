@@ -85,6 +85,12 @@ from quantify.api import run_quantification
     help="Write an analytic SE map of Z, or Z interval maps by cycle bootstrap.",
 )
 @click.option("--n_boot", type=int, help="Number of cycle-bootstrap resamples.")
+@click.option(
+    "--site_dependence/--no_site_dependence",
+    default=None,
+    help="Write the site-dependence table (CSV and JSON) for every non-polymer site. On by default.",
+)
+@click.option("--additives", help="Comma-separated residue names classed as additives, e.g. PEG,EDO,GOL.")
 def quantify_cli(input_path, stem, force, k_factor, map_cap, num_processes, config, **options):
     """
     Quantify Omission Ensembles
@@ -96,6 +102,8 @@ def quantify_cli(input_path, stem, force, k_factor, map_cap, num_processes, conf
             continue
         if key == "support_site":
             value = f"[{','.join(map(str, value))}]"
+        if key == "additives":
+            value = f"[{value}]"
         overrides.append(f"quantify.{key}={value}")
 
     try:

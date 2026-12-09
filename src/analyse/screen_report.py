@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import gemmi
 
+from analyse.site_viewer import find_site_dependence, write_site_viewer
 from quantify.utils import find_experiments
 
 _WATER_NAMES = {"HOH", "WAT", "DOD", "H2O", "SOL"}
@@ -341,9 +342,11 @@ def collect_experiment(
     screening_dir: Path,
     lig_resname: str = "LIG",
     neighbourhood_radius: float = 10.0,
+    site_viewer: bool = True,
 ) -> Dict[str, Any]:
     """
-    Gather all data for one experiment and return a flat result dict
+    Gather all data for one experiment and return a flat result dict.
+    With site_viewer, also write a site-dependence page per quantify run into site_viewer/
     """
 
     stem = paths["stem"]
@@ -388,6 +391,14 @@ def collect_experiment(
         significance_snr_threshold=significance_snr_threshold,
     )
 
+    site_viewer_html = []
+    if site_viewer:
+        for json_path in find_site_dependence(paths):
+            run = json_path.parent.name.replace("k_", "k").replace("_cap_", "_cap")
+            site_viewer_html.append(str(write_site_viewer(
+                json_path, screening_dir / "site_viewer" / f"{stem}_{run}.html"
+            )))
+
     return {
         "stem":     stem,
         "root_dir": str(root),
@@ -415,6 +426,7 @@ def collect_experiment(
         "residue_csv":  str(residue_csv) if residue_csv.exists() else "",
         "scored_pdb":   str(scored_pdb)  if scored_pdb.exists()  else "",
         "coot_script":  coot_script,
+        "site_viewer_html": site_viewer_html,
         "crystal_dir":  crystal_dir,
         "analysis_complete": summary is not None,
     }
@@ -450,6 +462,23 @@ def _folder_btn(path: str) -> str:
     return (
         f'<a href="file://{path}" title="{path}" '
         f'class="badge bg-secondary text-decoration-none">Open folder</a>'
+    )
+
+
+def _site_viewer_btns(pages: List[str]) -> str:
+    if not pages:
+        return '<span class="text-muted">—</span>'
+
+    def label(page: str) -> str:
+        if len(pages) == 1:
+            return "Open"
+        k, cap = Path(page).stem.rsplit("_k", 1)[1].split("_cap")
+        return f"k{k} cap{cap}"
+
+    return " ".join(
+        f'<a href="file://{p}" title="{p}" target="_blank" '
+        f'class="btn btn-sm btn-outline-primary mb-1">{label(p)}</a>'
+        for p in pages
     )
 
 
@@ -509,6 +538,7 @@ def _build_html(
     timestamp: str,
     lig_resname: str,
     neighbourhood_radius: float,
+    site_viewer: bool = True,
 ) -> str:
     complete = [r for r in results if r["analysis_complete"]]
     opias    = [r["opia"] for r in complete if isinstance(r["opia"], float)]
@@ -537,6 +567,7 @@ def _build_html(
             if coot_script else
             '<span class="text-muted">—</span>'
         )
+        site_cell = f"\n          <td>{_site_viewer_btns(r.get('site_viewer_html', []))}</td>" if site_viewer else ""
         rows += f"""
         <tr>
           <td><strong>{r["stem"]}</strong></td>
@@ -557,8 +588,13 @@ def _build_html(
             <div style="display:none;" class="mt-1" id="nbhd-{idx}">{_nbhd_table(nbhd)}</div>
           </td>
           <td>{_folder_btn(r.get("crystal_dir", ""))}</td>
-          <td>{coot_btn}</td>
+          <td>{coot_btn}</td>{site_cell}
         </tr>"""
+
+    site_head = (
+        '\n          <th title="Sites whose Z depends on one omitted unit">Site dependence</th>'
+        if site_viewer else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -648,7 +684,7 @@ def _build_html(
           <th>Scored PDB</th>
           <th>Binding site</th>
           <th>Crystal folder</th>
-          <th title="Copy command to open in Coot with maps loaded">Coot</th>
+          <th title="Copy command to open in Coot with maps loaded">Coot</th>{site_head}
         </tr>
       </thead>
       <tbody id="tableBody">{rows}</tbody>
@@ -747,6 +783,7 @@ def generate_screen_report(
     lig_resname: str = "LIG",
     neighbourhood_radius: float = 10.0,
     open_browser: bool = False,
+    site_viewer: bool = True,
 ) -> None:
     """
     Collect results for every completed experiment in *screening_dir* and
@@ -775,6 +812,7 @@ def generate_screen_report(
                 screening_dir=screening_dir,
                 lig_resname=lig_resname,
                 neighbourhood_radius=neighbourhood_radius,
+                site_viewer=site_viewer,
             )
         except Exception as exc:
             logging.error("Screen report: failed on %s — %s", stem, exc)
@@ -795,7 +833,7 @@ def generate_screen_report(
 
     html_content = _build_html(
         results, screening_dir, inferred_project_dir, timestamp,
-        lig_resname, neighbourhood_radius,
+        lig_resname, neighbourhood_radius, site_viewer,
     )
     html_path = screening_dir / "index.html"
     html_path.write_text(html_content, encoding="utf-8")
@@ -831,5 +869,5 @@ def _error_result(
         "original_pdb": "", "original_mtz": "",
         "snr_maps": [], "mean_maps": [], "p_value_maps": [],
         "atom_csv": "", "residue_csv": "", "scored_pdb": "",
-        "coot_script": "", "crystal_dir": "",
+        "coot_script": "", "site_viewer_html": [], "crystal_dir": "",
     }

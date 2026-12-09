@@ -94,8 +94,35 @@ Results are written to `<crystal>/quantify_results/k_{k}_cap_{cap}/`:
 | `{stem}_std.ccp4` | Omission SD of the cleaned densities (`M − 1 − |N|` degrees of freedom) |
 | `{stem}_snr.ccp4` | Omission Z (mean / omission SD) — input to `stomp-analyse` |
 | `{stem}_p_value.ccp4` | Voxel-wise significance (t-test vs bulk solvent) |
+| `{stem}_site_dependence.csv` | One row per site–unit pair: `site, site_class, site_Z, site_Z_snr, site_S, unit, distance, n_omitted, imprint, t, Z_without` (on by default; `--no_site_dependence` turns it off) |
+| `{stem}_site_dependence.json` | The same table with the model and the per-map site values, read by `stomp-site-viewer` |
 
 `metadata/` also gets `{stem}_null_params_k{k}_cap{cap}.json` (pooled and 2–4 Å shell Z thresholds) and `{stem}_null_points_k{k}_cap{cap}.npz` (points sampled uniformly in the solvent of the full model, used by `stomp-analyse` for its thresholds). Optional maps (`--robust_maps`, `--persistence_tau`, `--bimodality_map`, `--z_interval`, `--support_site`) are listed in the [reference](../reference.md).
+
+A site is one distinct position of a non-polymer heavy atom of the original model that is not an omission unit. Altlocs of the same atom within 0.01 Å are one site, labelled with all of them (e.g. `HOH 9 (AB)`); altlocs at different positions are separate sites. Each site is a water, ion (one-atom residue), additive (a residue name in `quantify.additives`) or ligand. For each site and each unit within `support_max_dist` (6 Å, minimum image) the table gives the unit's imprint, its t, and `Z_without`, the site Z from the maps where that unit is omitted. Site Z is `mean(values)/S`, the same estimator as `Z_without`; `Z_snr` is the debiased SNR map at the site. Runs quantified before this table existed are skipped as complete: re-run them with `--force` to add it.
+
+---
+
+## Viewing site dependence
+
+`stomp-site-viewer` writes a page with the run's table embedded and opens it in the browser.
+
+```bash
+# a single run: the JSON, or the crystal folder with its k (and cap; auto picks the highest)
+stomp-site-viewer -p <crystal>/quantify_results/k_1.0_cap_50/<stem>_site_dependence.json
+stomp-site-viewer -p <crystal> -k 1.0
+
+# write the page without opening it
+stomp-site-viewer -p <crystal> -k 1.0 --no_open_browser -o page.html
+
+# screens: the "Site dependence" button in index.html, or one crystal at a time
+stomp-site-viewer -p <screen>/<crystal>
+```
+
+- **Any** lists sites with Z at or above the threshold (`z_shell`) that fall below it when one unit is omitted; **p < 0.05** keeps those drops with t > 2.01; **Gains** lists sites below the threshold that rise to it when a unit is omitted (t < −2.01).
+- Each nearby atom is coloured by the two-sided p of its t (normal approximation, saturating at p = 0.001): coral where the unit adds density at the site (+ density), blue where it removes it (− density). The site is teal, its ligand lavender, and the most influential unit is drawn larger and labelled.
+- The strip plot shows the site's Z in every map, split by whether the selected unit was present or omitted; the table lists each unit's distance, Z without it, and p.
+- The page works from `file://`, but needs internet for 3Dmol.js and the fonts.
 
 ---
 

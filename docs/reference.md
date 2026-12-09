@@ -104,6 +104,8 @@ Configured via CLI flags; the new options also have keys in `src/conf/config.yam
 | `--robust_maps` | | flag | off | Write `{stem}_median.ccp4`, `{stem}_mad.ccp4`, `{stem}_robust_z.ccp4`. |
 | `--z_interval` | | `analytic`\|`bootstrap` | off | `analytic`: `{stem}_z_se.ccp4` (recommended); `bootstrap`: `{stem}_z_lo/_z_hi.ccp4`, plain mean/SD resampled by whole cycles. |
 | `--n_boot` | | int | `200` | Cycle-bootstrap resamples. |
+| `--site_dependence/--no_site_dependence` | | flag | on | Write `{stem}_site_dependence.csv` and `.json` for every non-polymer site (key `site_dependence`). Uses `support_radius` and `support_max_dist`. |
+| `--additives` | | comma-separated str | `PEG,PGE,EDO,GOL,DMS,MES,PO4,SO4,ACT,CL,NA` | Residue names classed as `additive` sites (key `additives`, a list). One-atom residues are `ion` first. |
 
 ---
 
@@ -125,17 +127,22 @@ Configured via CLI flags; the new options also have keys in `src/conf/config.yam
 | `--shell_min` / `--shell_max` | | float | `2.0` / `4.0` | Distance shell (Å) of the thresholds for waters, ions and ligand atoms. |
 | `--profile_step` / `--profile_max` | | float | `0.2` / `1.6` | Radial profile shells (Å); `profile_max` must reach 1.6. |
 | `--profile_directions` | | int | `64` | Directions per radial profile shell. |
+| `--site_viewer/--no_site_viewer` | | flag | on | Write the site-dependence pages and the "Site dependence" column of the screen report (key `site_viewer`). |
+
+The `analyse:` section also holds `site_viewer_open: true`, whether `stomp-site-viewer` opens the page.
 
 ---
 
 ## Screen Report (`stomp-screen-report`)
 
-Regenerates the HTML screen report from existing `analyse_results/` data without re-running analysis. Configured entirely via CLI flags:
+Regenerates the HTML screen report from existing `analyse_results/` data without re-running analysis:
 
 | Flag | Short | Type | Default | Description |
 |---|---|---|---|---|
 | `--input_path` | `-p` | path | *required* | Root directory of the screening run. |
 | `--open_browser` | | flag | `False` | Open `index.html` in the default browser after generation. |
+| `--site_viewer/--no_site_viewer` | | flag | on | Write `site_viewer/` pages and the "Site dependence" column (key `analyse.site_viewer`). |
+| `--config` | | path | — | YAML file whose `analyse:` section overrides the defaults. |
 
 Outputs written to `<input_path>/`:
 
@@ -145,6 +152,22 @@ Outputs written to `<input_path>/`:
 | `metadata/{stem}_screen_result.json` | Full per-crystal result dictionary                               |
 | `metadata/screen_summary_{timestamp}.json` | Run-level summary (experiment list, mean OPIA, counts)           |
 | `coot/{stem}_coot_view.py` | Coot session script loading scored model + all colourcoded maps  |
+| `site_viewer/{stem}_k{k}_cap{cap}.html` | Site-dependence page per quantify run, with the run's JSON embedded |
+
+---
+
+## Site Viewer (`stomp-site-viewer`)
+
+Writes the site-dependence page of one quantify run, prints its path and opens it.
+
+| Flag | Short | Type | Default | Description |
+|---|---|---|---|---|
+| `--input_path` | `-p` | path | *required* | A `{stem}_site_dependence.json`, a `k_*_cap_*` run folder, or one crystal folder. A folder with several crystals is an error that lists them. |
+| `--k_factor` | `-k` | float | `1.0` | K of the run, for a crystal folder. |
+| `--map_cap` | `-c` | int or `auto` | `auto` | Cap of the run, for a crystal folder; `auto` picks the highest at this k. |
+| `--output` | `-o` | path | next to the JSON | Page to write. |
+| `--open_browser/--no_open_browser` | | flag | `analyse.site_viewer_open` (`true`) | Open the page in the default browser. |
+| `--config` | | path | — | YAML file whose `analyse:` section overrides the defaults. |
 
 ---
 

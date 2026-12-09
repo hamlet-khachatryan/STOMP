@@ -13,6 +13,7 @@ from typing import Optional
 import time
 
 from omegaconf import OmegaConf
+from scipy.spatial import cKDTree
 
 from common.config import load_config
 from common.logging import setup_eliot_logging
@@ -197,43 +198,58 @@ def _n_cycles(omission_map: Optional[dict], map_cap: int) -> Optional[int]:
     return min(counts) if counts else None
 
 
-def _site_values(data: np.ndarray, grid: gemmi.FloatGrid, site: np.ndarray, radius: float) -> np.ndarray:
+def _site_values(data: np.ndarray, grid: gemmi.FloatGrid, sites: np.ndarray, radius: float) -> np.ndarray:
     """
-    Density of every map at a site: trilinear value (radius 0) or the r^2-weighted
-    mean over shells up to radius (A)
+    Density of every map at each site, shape (N sites, M maps): trilinear value
+    (radius 0) or the r^2-weighted mean over shells up to radius (A)
     """
 
     radii = statistical_model.profile_radii(0.2, radius)
     weights = radii**2
     weights[0] = 0.01
-    values = []
-    for density in data:
+    values = np.empty((len(sites), len(data)))
+    for k, density in enumerate(data):
         map_grid = gemmi.FloatGrid(density)
         map_grid.unit_cell = grid.unit_cell
-        values.append(np.sum(statistical_model.radial_profile(map_grid, site[None], radii)[0] * weights))
-    return np.array(values) / np.sum(weights)
+        values[:, k] = statistical_model.radial_profile(map_grid, sites, radii) @ weights
+    return values / np.sum(weights)
 
 
-def _unit_distances(model_path: Path, site: np.ndarray, max_dist: float, mode: str) -> dict:
+def _unit_key(unit: str, mode: str) -> tuple:
     """
-    Distance (A, with symmetry) from the site to the nearest atom of every unit
-    that has an atom within max_dist, keyed like the omission map
+    (chain, seq) of a residue unit or (chain, seq, atom name, altloc) of an atom unit
+    """
+
+    if mode == "amino_acids":
+        return ownership_logic.parse_residue_key(unit)[:2]
+    chain, seq, _, atom_name, altloc = ownership_logic.parse_atom_key(unit)
+    return chain, seq, atom_name, altloc
+
+
+def _unit_distances(model_path: Path, sites: np.ndarray, max_dist: float, mode: str) -> list:
+    """
+    For each site, the distance (A, minimum image) to the nearest atom of every unit
+    that has an atom within max_dist, keyed like _unit_key
     """
 
     st = gemmi.read_structure(str(model_path))
     ns = gemmi.NeighborSearch(st[0], st.cell, max_dist).populate()
-    centre = gemmi.Position(*site)
-    nearest = {}
-    for mark in ns.find_atoms(centre, "\0", radius=max_dist):
-        cra = mark.to_cra(st[0])
-        if mode == "amino_acids":
-            key = (cra.chain.name, str(cra.residue.seqid.num))
-        else:
-            altloc = cra.atom.altloc if cra.atom.altloc != "\x00" else ""
-            key = (cra.chain.name, str(cra.residue.seqid.num), cra.atom.name, altloc)
-        dist = mark.pos.dist(centre)
-        nearest[key] = min(dist, nearest.get(key, dist))
-    return nearest
+    result = []
+    for site in sites:
+        centre = gemmi.Position(*site)
+        nearest = {}
+        for mark in ns.find_atoms(centre, "\0", radius=max_dist):
+            cra = mark.to_cra(st[0])
+            if mode == "amino_acids":
+                key = (cra.chain.name, str(cra.residue.seqid.num))
+            else:
+                altloc = cra.atom.altloc if cra.atom.altloc != "\x00" else ""
+                key = (cra.chain.name, str(cra.residue.seqid.num), cra.atom.name, altloc)
+            dist = st.cell.find_nearest_image(centre, cra.atom.pos).dist()
+            if dist <= max_dist:
+                nearest[key] = min(dist, nearest.get(key, dist))
+        result.append(nearest)
+    return result
 
 
 def _write_support_pdb(rows: list, model_path: Path, mode: str, output_path: Path):
@@ -263,6 +279,192 @@ def _write_support_pdb(rows: list, model_path: Path, mode: str, output_path: Pat
                 t_value = t_of.get(key, 0.0)
                 atom.b_iso = 0.0 if np.isnan(t_value) else t_value
     st.write_pdb(str(output_path))
+
+
+def _model_atoms(model_path: Path, omission_map: dict, mode: str, additives: list) -> dict:
+    """
+    Heavy atoms (all altlocs) of the model with their covalent bonds, the sites
+    (non-polymer atoms that are not part of a unit) with their class, and the
+    atom indices of every omission-map unit. Altlocs of one atom within 0.01 A of
+    each other are one site, which records them all (e.g. "AB")
+
+    Returns:
+        Dict with atoms (rows of the site-dependence JSON), xyz (N, 3), bonds,
+        sites (atom index of each site's first altloc), classes, altlocs and
+        unit_atoms (unit key -> atom indices).
+    """
+
+    st = gemmi.read_structure(str(model_path))
+    st.setup_entities()
+    st.remove_hydrogens()
+    key_to_unit = {_unit_key(unit, mode): unit for unit in omission_map}
+    additives = set(additives or [])
+
+    atoms, residue_of, cov, no_bonds = [], [], [], []
+    sites, classes, altlocs, unit_atoms = [], [], [], {}
+    same_atom = {}  # (chain, seq, name) -> [(site number, position)]
+    n_residues = 0
+    for chain in st[0]:
+        for residue in chain:
+            n_residues += 1
+            polymer = residue.entity_type == gemmi.EntityType.Polymer
+            water = residue.is_water()
+            ion = not water and len({atom.name for atom in residue}) == 1
+            for atom in residue:
+                i = len(atoms)
+                seq = str(residue.seqid.num)
+                altloc = atom.altloc if atom.altloc != "\x00" else ""
+                atoms.append([chain.name, seq, residue.name, atom.name, altloc, atom.element.name,
+                              round(atom.pos.x, 3), round(atom.pos.y, 3), round(atom.pos.z, 3), polymer])
+                residue_of.append(n_residues)
+                cov.append(atom.element.covalent_r)
+                no_bonds.append(water or ion)
+                unit = key_to_unit.get((chain.name, seq) if mode == "amino_acids" else (chain.name, seq, atom.name, altloc))
+                if unit is not None:
+                    unit_atoms.setdefault(unit, []).append(i)
+                elif not polymer:
+                    earlier = same_atom.setdefault((chain.name, seq, atom.name), [])
+                    merged = next((n for n, pos in earlier if pos.dist(atom.pos) <= 0.01), None)
+                    if merged is not None:
+                        altlocs[merged] += altloc
+                        continue
+                    earlier.append((len(sites), atom.pos))
+                    sites.append(i)
+                    altlocs.append(altloc)
+                    classes.append("water" if water else "ion" if ion else
+                                   "additive" if residue.name in additives else "ligand")
+
+    xyz = np.array([a[6:9] for a in atoms], dtype=float).reshape(-1, 3)
+    bonds = []
+    if len(atoms) > 1:
+        cov = np.array(cov)
+        pairs = cKDTree(xyz).query_pairs(2 * cov.max() + 0.4, output_type="ndarray")
+        i, j = pairs[:, 0], pairs[:, 1]
+        name = np.array([a[3] for a in atoms])
+        alt = np.array([a[4] for a in atoms])
+        chain = np.array([a[0] for a in atoms])
+        seq = np.array([int(a[1]) for a in atoms])
+        res = np.array(residue_of)
+        peptide = (chain[i] == chain[j]) & (
+            ((name[i] == "C") & (name[j] == "N") & (seq[j] == seq[i] + 1))
+            | ((name[i] == "N") & (name[j] == "C") & (seq[i] == seq[j] + 1))
+        )
+        keep = (
+            (np.linalg.norm(xyz[i] - xyz[j], axis=1) < cov[i] + cov[j] + 0.4)
+            & ((alt[i] == alt[j]) | (alt[i] == "") | (alt[j] == ""))
+            & ((res[i] == res[j]) | peptide | ((name[i] == "SG") & (name[j] == "SG")))
+            & ~np.array(no_bonds)[i] & ~np.array(no_bonds)[j]
+        )
+        bonds = pairs[keep].tolist()
+
+    return {"atoms": atoms, "xyz": xyz, "bonds": bonds, "sites": sites,
+            "classes": classes, "altlocs": altlocs, "unit_atoms": unit_atoms}
+
+
+def _write_site_dependence(
+    params: dict,
+    data: np.ndarray,
+    grid: gemmi.FloatGrid,
+    snr: np.ndarray,
+    nos: np.ndarray,
+    omission_map: dict,
+    paths: dict,
+    out_dir: Path,
+    meta: dict,
+):
+    """
+    Write {stem}_site_dependence.csv (one row per site-unit pair) and the format-1
+    {stem}_site_dependence.json read by the site viewer. Site Z is mean(values) / S,
+    like Z_without; Z_snr is the debiased SNR map at the site
+    """
+
+    stem = paths["stem"]
+    with eliot.start_action(action_type="quantify:site_dependence") as action:
+        start = time.time()
+        n_maps = data.shape[0]
+        mode = meta["omission_mode"]
+        model = _model_atoms(paths["original_pdb"], omission_map, mode, params["additives"])
+        units = [u for u in omission_map if u in model["unit_atoms"]]
+        n_unmatched = len(omission_map) - len(units)
+        if n_unmatched:
+            print(f"site_dependence for {stem}: {n_unmatched} unit(s) not found in "
+                  f"{paths['original_pdb'].name} are left out.")
+
+        xyz = model["xyz"][model["sites"]]
+        point = np.zeros(1)
+
+        def at_sites(array):
+            map_grid = gemmi.FloatGrid(array)
+            map_grid.unit_cell = grid.unit_cell
+            return statistical_model.radial_profile(map_grid, xyz, point)[:, 0]
+
+        noise, z_snr = at_sites(nos), at_sites(snr)
+        good = np.isfinite(noise) & (noise > 0)  # a site without a usable S has no Z
+        site_idx = np.array(model["sites"], dtype=int)[good]
+        classes = [c for c, g in zip(model["classes"], good) if g]
+        site_altlocs = [a for a, g in zip(model["altlocs"], good) if g]
+        xyz, noise, z_snr = xyz[good], noise[good], z_snr[good]
+
+        values = _site_values(data, grid, xyz, params["support_radius"])
+        z_site = values.mean(axis=1) / noise
+        omitted = aggregator.omission_matrix(omission_map, units, n_maps)
+        imprint, t_values, z_without, n_omitted = aggregator.imprint_table(values, omitted, noise)
+
+        unit_index = {_unit_key(u, mode): j for j, u in enumerate(units)}
+        near = _unit_distances(paths["processed_pdb"], xyz, params["support_max_dist"], mode)
+        s_idx, u_idx, dist = [], [], []
+        for s, found in enumerate(near):
+            for key, d in found.items():
+                j = unit_index.get(key)
+                if j is not None:
+                    s_idx.append(s)
+                    u_idx.append(j)
+                    dist.append(d)
+        s_idx, u_idx, dist = np.array(s_idx, dtype=int), np.array(u_idx, dtype=int), np.array(dist)
+        valid = (n_omitted[u_idx] > 0) & (n_omitted[u_idx] < n_maps) & np.isfinite(t_values[s_idx, u_idx])
+        s_idx, u_idx, dist = s_idx[valid], u_idx[valid], dist[valid]
+        p_imprint = imprint[s_idx, u_idx]
+        p_t = t_values[s_idx, u_idx]
+        p_zw = z_without[s_idx, u_idx]
+
+        atoms = model["atoms"]
+        site_name = ["|".join(str(x) for x in atoms[i][:4] + [al]) for i, al in zip(site_idx, site_altlocs)]
+        with open(out_dir / f"{stem}_site_dependence.csv", "w", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["site", "site_class", "site_Z", "site_Z_snr", "site_S", "unit", "distance",
+                             "n_omitted", "imprint", "t", "Z_without"])
+            for s, j, d, b, t_value, zw in zip(s_idx, u_idx, dist, p_imprint, p_t, p_zw):
+                writer.writerow([site_name[s], classes[s], round(z_site[s], 4), round(z_snr[s], 4),
+                                 round(noise[s], 4), units[j], round(d, 3), int(n_omitted[j]),
+                                 round(b, 4), round(t_value, 3), round(zw, 4)])
+
+        pairs = [[] for _ in site_idx]
+        for s, j, d, b, t_value, zw in zip(s_idx, u_idx, dist, p_imprint, p_t, p_zw):
+            pairs[s].append([int(j), round(float(b), 4), round(float(t_value), 3), round(float(d), 3),
+                             round(float(zw), 4)])
+        document = {
+            "format": 1,
+            **meta,
+            "n_unmatched_units": n_unmatched,
+            "atoms": atoms,
+            "bonds": model["bonds"],
+            "units": [[u, model["unit_atoms"][u]] for u in units],
+            "omission": [[i for i in omission_map[u] if i < n_maps] for u in units],
+            "sites": [
+                {"atom": int(i), "class": classes[s], "altlocs": site_altlocs[s], "Z": round(float(z_site[s]), 4),
+                 "Z_snr": round(float(z_snr[s]), 4), "S": round(float(noise[s]), 4),
+                 "values": [round(float(v), 4) for v in values[s]], "pairs": pairs[s]}
+                for s, i in enumerate(site_idx)
+            ],
+        }
+        json_path = out_dir / f"{stem}_site_dependence.json"
+        with open(json_path, "w") as fh:
+            json.dump(document, fh, separators=(",", ":"), allow_nan=False)
+
+        elapsed = time.time() - start
+        action.add_success_fields(n_sites=len(site_idx), n_pairs=len(s_idx), elapsed_seconds=round(elapsed, 2))
+        print(f"Site dependence ({len(site_idx)} sites, {len(s_idx)} pairs, {elapsed:.1f} s): "
+              f"{out_dir / f'{stem}_site_dependence.csv'}, {json_path}")
 
 
 def _write_optional_maps(
@@ -329,19 +531,15 @@ def _write_optional_maps(
     if params["support_site"] is not None:
         site = np.array(params["support_site"], dtype=float)
         with eliot.start_action(action_type="quantify:support_table", site=site.tolist()):
-            values = _site_values(data, grid, site, params["support_radius"])
+            values = _site_values(data, grid, site[None], params["support_radius"])[0]
             nos_grid = gemmi.FloatGrid(nos)
             nos_grid.unit_cell = grid.unit_cell
             noise = float(statistical_model.radial_profile(nos_grid, site[None], np.zeros(1))[0, 0])
             mode = infer_omission_mode(omission_map)
-            near = _unit_distances(paths["processed_pdb"], site, params["support_max_dist"], mode)
+            near = _unit_distances(paths["processed_pdb"], site[None], params["support_max_dist"], mode)[0]
             distances = {}
             for unit in omission_map:
-                if mode == "amino_acids":
-                    key = ownership_logic.parse_residue_key(unit)[:2]
-                else:
-                    chain, seq, _, atom_name, altloc = ownership_logic.parse_atom_key(unit)
-                    key = (chain, seq, atom_name, altloc)
+                key = _unit_key(unit, mode)
                 if key in near:
                     distances[unit] = near[key]
             rows = aggregator.support_table(values, omission_map, noise, distances)
@@ -557,6 +755,27 @@ def _quantify_single(
 
             p_value_map = statistical_model.fit_t_test(null_params, snr)
             save_map(np.array(p_value_map), grid, out_dir / f"{stem}_p_value.ccp4")
+
+        if params["site_dependence"]:
+            if omission_map is None:
+                print(f"Skipping site_dependence for {stem}: it needs the omission map.")
+                eliot.log_message(message_type="quantify:skipped_optional", stem=stem, reason="no_omission_map")
+            else:
+                thr = null_params["thresholds"]
+                shell = [params["shell_min"], params["shell_max"]]
+                z_shell = thr[f"shell_{shell[0]:g}_{shell[1]:g}"]
+                finite = lambda v: v if np.isfinite(v) else None  # JSON has no NaN
+                meta = {
+                    "stem": stem,
+                    "resolution": round(resolution, 3),
+                    "k": k_factor,
+                    "n_maps": current_map_cap,
+                    "n_cycles": _n_cycles(omission_map, current_map_cap),
+                    "thresholds": {"z_pooled": finite(thr["pooled"]), "z_shell": finite(z_shell),
+                                   "alpha": params["alpha"], "shell": shell},
+                    "omission_mode": infer_omission_mode(omission_map),
+                }
+                _write_site_dependence(params, data, grid, snr, nos, omission_map, paths, out_dir, meta)
 
         elapsed_time = time.time() - start_time
         eliot.log_message(

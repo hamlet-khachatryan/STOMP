@@ -433,4 +433,5 @@ def run_analysis(
             screening_dir=input_path,
             lig_resname=lig_resname,
             neighbourhood_radius=neighbourhood_radius,
+            site_viewer=params.get("site_viewer", True),
         )

@@ -50,6 +50,7 @@ stomp-debias = "debias.cli:debias_cli"
 stomp-quantify = "quantify.cli:quantify_cli"
 stomp-analyse = "analyse.cli:analyse_cli"
 stomp-screen-report = "analyse.cli:screen_report_cli"
+stomp-site-viewer = "analyse.cli:site_viewer_cli"
 # deprecated aliases  remove in 0.3.0
 pseudo-debias = "common.deprecated:debias_alias"  # deprecated
 pseudo-quantify = "common.deprecated:quantify_alias"  # deprecated
@@ -63,7 +64,7 @@ where = ["src"]
 
 debias = ["phenix_templates/*.params"]
 conf = ["*.json", "*.yaml"]
-analyse = ["*.md"]
+analyse = ["*.md", "*.html"]
 tests = ["test_data/*.pdb", "test_data/*.mtz"]
 
 [tool.ruff]
