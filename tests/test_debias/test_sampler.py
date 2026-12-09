@@ -23,7 +23,7 @@ def test_stochastic_sampler(pdb_file_param: str):
     )
 
     assert isinstance(selections, list)
-    assert len(selections) == 8
+    assert len(selections) == 6  # 2 cycles x round(1/0.3) blocks (C1)
     for s in selections:
         for sel in selectors:
             assert sel in s
@@ -66,9 +66,9 @@ def test_always_omit_with_missing_selectors(pdb_file_param: str):
     assert ids, "PDB should yield amino-acid ids for this test"
 
     real_selector = ids[0]
-    fake_selector_1 = ("Z", 99999, "FOO")
-    fake_selector_2 = ("Z", 99998, "BAR")
-    selectors = [real_selector, fake_selector_1, fake_selector_2]
+    absent_selector_1 = ("Z", 99999, "FOO")
+    absent_selector_2 = ("Z", 99998, "BAR")
+    selectors = [real_selector, absent_selector_1, absent_selector_2]
     selection_string = ",".join([" ".join(map(str, i)) for i in selectors])
 
     selections = sample.stochastic_omission_sampler(
@@ -84,5 +84,31 @@ def test_always_omit_with_missing_selectors(pdb_file_param: str):
 
     for s in selections:
         assert real_selector in s
-        assert fake_selector_1 not in s
-        assert fake_selector_2 not in s
+        assert absent_selector_1 not in s
+        assert absent_selector_2 not in s
+
+
+def test_each_unit_omitted_once_per_cycle():
+    ids = sample.extract_ids(PDB_TEST, mode="atoms")
+    selections = sample.stochastic_omission_sampler(
+        PDB_TEST, omit_type="atoms", omit_fraction=0.1, n_iterations=3, seed=1
+    )
+    for cycle in range(3):
+        omitted = [u for s in selections[cycle * 10:(cycle + 1) * 10] for u in s]
+        assert sorted(omitted) == sorted(ids)
+
+
+def test_map_count_is_iterations_times_blocks():
+    selections = sample.stochastic_omission_sampler(
+        PDB_TEST, omit_type="atoms", omit_fraction=0.1, n_iterations=3, seed=1
+    )
+    assert len(selections) == 3 * 10
+
+
+def test_block_sizes_differ_by_at_most_one():
+    selections = sample.stochastic_omission_sampler(
+        PDB_TEST, omit_type="atoms", omit_fraction=0.15, n_iterations=2, seed=1
+    )
+    sizes = [len(s) for s in selections]
+    assert len(sizes) == 2 * 7
+    assert max(sizes) - min(sizes) <= 1

@@ -1,18 +1,23 @@
 import os
+import shutil
 from pathlib import Path
 from typing import Optional, List, Union, Any
 
 import click
-from hydra import compose, initialize_config_module
-from hydra.core.global_hydra import GlobalHydra
-from omegaconf import OmegaConf
 import sqlite3
 import pandas as pd
 
 import eliot
 
+from common.config import load_config
 from common.logging import setup_eliot_logging
-from debias.config import DebiasConfig
+from debias.config import (
+    DebiasConfig,
+    get_backend,
+    resolve_hydrogen,
+    resolve_monlib,
+    resolve_omission_type,
+)
 from debias.parameter_generator import generate_parameter_files
 from common.slurm import (
     generate_preprocessing_sbatch_content,
@@ -20,6 +25,10 @@ from common.slurm import (
 )
 
 CONF_PATH = Path(__file__).parent.parent / "conf"
+
+
+class DuplicateCrystalError(ValueError):
+    """Raised when several input rows would share one crystal directory."""
 
 
 def load_debias_config(
@@ -37,24 +46,11 @@ def load_debias_config(
     Returns:
         A validated DebiasConfig object.
     """
-    GlobalHydra.instance().clear()
+    cfg = load_config(config_path, overrides)
 
-    with initialize_config_module(
-        version_base=None,
-        config_module="conf",
-    ):
-        cfg = compose(config_name="config", overrides=overrides)
-
-    if config_path:
-        print(f"Loading Provided config: {config_path}")
-        user_cfg = OmegaConf.load(config_path)
-        cfg = OmegaConf.merge(cfg, user_cfg)
-
-    if overrides:
-        override_cfg = OmegaConf.from_dotlist(overrides)
-        cfg = OmegaConf.merge(cfg, override_cfg)
-
-    final_cfg = DebiasConfig(paths=cfg.paths, slurm=cfg.slurm, debias=cfg.debias)
+    final_cfg = DebiasConfig(
+        paths=cfg.paths, slurm=cfg.slurm, debias=cfg.debias, servalcat=cfg.servalcat
+    )
     _config_validator(final_cfg)
 
     return final_cfg
@@ -75,6 +71,7 @@ def run_debias_generation(
     mtz_f_labels: Optional[str] = None,
     mtz_rfree_label: Optional[str] = None,
     omission_type: Optional[str] = None,
+    refinement_backend: Optional[str] = None,
     slurm_partition: Optional[str] = None,
     slurm_cpus_per_task: Optional[int] = None,
     slurm_mem_per_cpu: Optional[str] = None,
@@ -115,6 +112,8 @@ def run_debias_generation(
         overrides.append(f"debias.mtz_rfree_label={mtz_rfree_label}")
     if omission_type is not None:
         overrides.append(f"debias.omission_type={omission_type}")
+    if refinement_backend is not None:
+        overrides.append(f"debias.refinement_backend={refinement_backend}")
 
     if slurm_partition:
         overrides.append(f"slurm.partition={slurm_partition}")
@@ -145,6 +144,89 @@ def _discover_crystals(cfg: DebiasConfig) -> list:
             cfg.debias.sqlite_outcomes,
         cfg.debias.max_structures,
     ))
+
+
+def _check_unique_crystal_ids(crystals: list) -> None:
+    """Raise DuplicateCrystalError, listing the rows, if crystals share an ID."""
+    rows: dict = {}
+    for crystal in crystals:
+        rows.setdefault(crystal[0], []).append(crystal)
+    collisions = {name: found for name, found in rows.items() if len(found) > 1}
+    if not collisions:
+        return
+    lines = [
+        f"  {name}: structure={crystal[1]} reflections={crystal[2]}"
+        for name, found in collisions.items()
+        for crystal in found
+    ]
+    raise DuplicateCrystalError(
+        "Several input rows have the same crystal ID, so they would share one "
+        "output folder. Rename the files so each ID is unique:\n" + "\n".join(lines)
+    )
+
+
+def _delete_crystal_dirs(base: Path, stem: str) -> None:
+    """
+    Delete only the generated subfolders of one crystal.
+
+    Downstream results go first, so a failure there leaves maps and omission map
+    consistent. ``metadata`` goes next, so an interrupted deletion leaves maps
+    without an omission map, which later runs refuse. Raises OSError on any
+    failure, including a symlinked subfolder.
+    """
+    if stem in ("", ".", "..") or Path(stem).name != stem:
+        raise ValueError(f"Refusing to delete for unsafe crystal id {stem!r}")
+    for name in (
+        "analyse_results",
+        "quantify_results",
+        "metadata",
+        "params",
+        "results",
+        "processed",
+    ):
+        path = base / stem / name
+        if path.is_symlink():
+            raise OSError(f"{path} is a symlink; remove it by hand")
+        if path.exists():
+            shutil.rmtree(path)
+
+
+def _select_servalcat_crystals(base: Path, crystals: list, force: bool) -> list:
+    """
+    Return the crystals generate-params may generate under the Servalcat backend.
+
+    Generating resamples the omission map, so maps from an earlier sampling must
+    not survive it. ``force`` deletes the crystal's generated folders; otherwise
+    a crystal with any map is skipped. A failed deletion also skips the crystal.
+    """
+    selected = []
+    for crystal in crystals:
+        stem = crystal[0]
+        if force:
+            try:
+                _delete_crystal_dirs(base, stem)
+            except (OSError, ValueError) as exc:
+                reason = f"could not delete its existing results: {exc}"
+                click.echo(f"Warning: skipping {stem} — {reason}")
+                eliot.log_message(
+                    message_type="debias:crystal_skipped",
+                    crystal_id=stem,
+                    reason=reason,
+                )
+                continue
+        elif any((base / stem / "results").glob("*/*.mtz")):
+            click.echo(
+                f"Skipping {stem}: it already has maps; "
+                "use run-local to resume or --force to discard."
+            )
+            eliot.log_message(
+                message_type="debias:crystal_skipped",
+                crystal_id=stem,
+                reason="existing maps",
+            )
+            continue
+        selected.append(crystal)
+    return selected
 
 
 def _setup_debias_directories(
@@ -198,6 +280,13 @@ def _setup_debias_directories(
     return dirs, all_omit_params, valid_crystals
 
 
+def _write_preprocessing_manifest(path: Path, crystals: list) -> None:
+    """Write one ``ID|structure|reflections`` line per crystal."""
+    with open(path, "w") as f:
+        for crystal in crystals:
+            f.write(f"{crystal[0]}|{crystal[1]}|{crystal[2]}\n")
+
+
 def generate_slurm_job(cfg: DebiasConfig, force: bool = False):
     """
     Generate SLURM scripts and manifests for cluster submission
@@ -215,7 +304,14 @@ def generate_slurm_job(cfg: DebiasConfig, force: bool = False):
     ):
         crystals = _discover_crystals(cfg)
 
-        if not force:
+        if get_backend(cfg.debias) == "servalcat":
+            _check_unique_crystal_ids(crystals)
+            base = Path(cfg.paths.work_dir) / cfg.debias.run_name
+            crystals = _select_servalcat_crystals(base, crystals, force)
+            if not crystals:
+                click.echo("No crystals to generate.")
+                return
+        elif not force:
             base = Path(cfg.paths.work_dir) / cfg.debias.run_name
             remaining, skipped = [], []
             for crystal in crystals:
@@ -272,9 +368,7 @@ def generate_slurm_job(cfg: DebiasConfig, force: bool = False):
         )
 
         pre_manifest = dirs["sbatch"] / "preprocessing_manifest.txt"
-        with open(pre_manifest, "w") as f:
-            for crystal in valid_crystals:
-                f.write(f"{crystal[0]}|{crystal[1]}|{crystal[2]}\n")
+        _write_preprocessing_manifest(pre_manifest, valid_crystals)
 
         omit_manifest_full = dirs["sbatch"] / "omit_manifest.txt"
         with open(omit_manifest_full, "w") as f:
@@ -468,3 +562,71 @@ def _config_validator(cfg: DebiasConfig) -> None:
     if has_screening:
         if not os.path.exists(scr_path):
             raise FileNotFoundError(f"Screening path not found at: {scr_path}")
+
+    _validate_backend(cfg)
+
+
+def _validate_backend(cfg: DebiasConfig) -> None:
+    """
+    Validates the refinement backend, omission type and Servalcat monomer library.
+    """
+    backend = get_backend(cfg.debias)
+    if backend not in ("phenix", "servalcat"):
+        raise ValueError(
+            f"Invalid debias.refinement_backend '{backend}': "
+            "expected 'phenix' or 'servalcat'."
+        )
+    if backend != "servalcat":
+        return
+
+    if not cfg.paths.work_dir:
+        raise ValueError(
+            "Missing 'paths.work_dir': set it in the config file or pass --work_dir."
+        )
+
+    if resolve_omission_type(cfg.debias) != "refine":
+        raise ValueError(
+            f"debias.omission_type '{cfg.debias.omission_type}' is not supported "
+            "with Servalcat: annealing is only available with Phenix. "
+            "Use 'refine' or leave omission_type unset."
+        )
+
+    _validate_servalcat_settings(cfg.servalcat)
+
+    monlib = resolve_monlib(cfg.servalcat)
+    if monlib is None:
+        raise ValueError(
+            "Servalcat needs a monomer library. Set 'servalcat.monlib_path' "
+            "or the CLIBD_MON environment variable."
+        )
+    if not os.path.isdir(monlib):
+        raise FileNotFoundError(f"Monomer library not found at: {monlib}")
+
+
+def _validate_servalcat_settings(servalcat) -> None:
+    """
+    Validates the Servalcat refinement settings.
+    """
+    if resolve_hydrogen(servalcat) not in ("all", "yes", "no"):
+        raise ValueError(
+            f"Invalid servalcat.hydrogen '{servalcat.hydrogen}': "
+            "expected 'all', 'yes' or 'no'."
+        )
+    if servalcat.adp not in ("fix", "iso", "aniso"):
+        raise ValueError(
+            f"Invalid servalcat.adp '{servalcat.adp}': "
+            "expected 'fix', 'iso' or 'aniso'."
+        )
+    ncycle = servalcat.ncycle
+    if isinstance(ncycle, bool) or not isinstance(ncycle, int) or ncycle <= 0:
+        raise ValueError(
+            f"Invalid servalcat.ncycle '{ncycle}': expected a positive integer."
+        )
+    sigma = servalcat.harmonic_sigma
+    if sigma is not None and (
+        isinstance(sigma, bool) or not isinstance(sigma, (int, float)) or sigma <= 0
+    ):
+        raise ValueError(
+            f"Invalid servalcat.harmonic_sigma '{sigma}': "
+            "expected null or a positive number."
+        )

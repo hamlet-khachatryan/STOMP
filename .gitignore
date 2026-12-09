@@ -145,3 +145,15 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Claude Code / AI assistant files (never commit)
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.superpowers/
+docs/superpowers/
+**/superpowers/
+.mcp.json
+/PLAN_agreed_changes.md
+/docs/2026-12-09_agreed-code-changes_v05.tex
+/docs/2026-12-09_agreed-code-changes_v05.pdf

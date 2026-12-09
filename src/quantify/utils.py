@@ -13,12 +13,13 @@ def read_mtz(mtz_path: Path | str) -> gemmi.Ccp4Map:
     """
     reflections = gemmi.read_mtz_file(str(mtz_path))
 
-    amplitudes = ["2FOFCWT", "2FOFC", "2FOFCWT_no_fill", "2FOFCWT_fill", "FWT", "FDM"]
+    amplitudes = ["2FOFCWT", "2FOFC", "2FOFCWT_no_fill", "2FOFCWT_fill", "FWT_nofill", "FWT", "FDM"]
     phases = [
         "PH2FOFCWT",
         "PH2FOFC",
         "PH2FOFCWT_no_fill",
         "PH2FOFCWT_fill",
+        "PHWT_nofill",
         "PHWT",
         "PHFDM",
     ]

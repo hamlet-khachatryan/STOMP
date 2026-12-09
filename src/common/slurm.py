@@ -1,6 +1,7 @@
+import sys
 from pathlib import Path
 
-from debias.config import DebiasConfig
+from debias.config import DebiasConfig, get_backend
 
 SBATCH_HEADER = """#!/bin/bash
 #SBATCH --job-name={job_name}
@@ -50,6 +51,34 @@ cd "$RESULT_DIR"
 phenix.composite_omit_map "$PARAM_FILE"
 """
 
+SERVALCAT_ENV_SETUP = """
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
+"""
+
+EXECUTION_PREPROCESSING_SERVALCAT = r"""
+TASK_INFO=$(sed -n "${{SLURM_ARRAY_TASK_ID}}p" "{preprocess_manifest}")
+
+
+CRYSTAL_ID=$(echo $TASK_INFO | cut -d'|' -f1)
+MODEL_PATH=$(echo $TASK_INFO | cut -d'|' -f2)
+REFLECTION_PATH=$(echo $TASK_INFO | cut -d'|' -f3)
+
+OUTPUT_PATH="{base_dir}/$CRYSTAL_ID"
+PROCESSED_PATH="$OUTPUT_PATH/processed"
+mkdir -p "$PROCESSED_PATH"
+cd "$OUTPUT_PATH"
+
+"{python}" -m debias.servalcat_job preprocess --model "$MODEL_PATH" --processed-dir "$PROCESSED_PATH" --stem "$CRYSTAL_ID"
+"""
+
+EXECUTION_OMISSION_SERVALCAT = """
+TASK_INFO=$(sed -n "${{SLURM_ARRAY_TASK_ID}}p" "{omission_manifest}")
+
+JOB_FILE=$TASK_INFO
+
+"{python}" -m debias.servalcat_job omit --job "$JOB_FILE"
+"""
+
 
 def generate_preprocessing_sbatch_content(
     cfg: DebiasConfig,
@@ -78,6 +107,14 @@ def generate_preprocessing_sbatch_content(
         num_tasks=num_tasks,
         logs_dir=str(dirs["logs"]),
     )
+
+    if get_backend(cfg.debias) == "servalcat":
+        execution = EXECUTION_PREPROCESSING_SERVALCAT.format(
+            preprocess_manifest=str(manifest_path),
+            base_dir=str(dirs["root"]),
+            python=sys.executable,
+        )
+        return header + SERVALCAT_ENV_SETUP + execution
 
     execution = EXECUTION_PREPROCESSING.format(
         preprocess_manifest=str(manifest_path),
@@ -115,6 +152,13 @@ def generate_omission_sbatch_content(
         num_tasks=num_tasks,
         logs_dir=str(dirs["logs"]),
     )
+
+    if get_backend(cfg.debias) == "servalcat":
+        execution = EXECUTION_OMISSION_SERVALCAT.format(
+            omission_manifest=str(manifest_path),
+            python=sys.executable,
+        )
+        return header + SERVALCAT_ENV_SETUP + execution
 
     execution = EXECUTION_OMISSION.format(
         omission_manifest=str(manifest_path),

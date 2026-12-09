@@ -17,7 +17,7 @@ debias:
   run_name: "debias_job"
   omit_type: "atoms"
   omit_fraction: 0.1
-  iterations: 5
+  iterations: 10
   always_omit: null
   seed: 42
   structure_path: null
@@ -28,5 +28,37 @@ debias:
   screening_chunk_size: 1000
   mtz_f_labels: null
   mtz_rfree_label: null
-  omission_type: "anneal"
+  refinement_backend: "phenix"   # phenix | servalcat
+  omission_type: null            # null resolves per backend
   force: false
+
+servalcat:
+  monlib_path: null              # falls back to $CLIBD_MON
+  ncycle: 10
+  harmonic_sigma: 0.1            # null turns harmonic restraints off
+  no_solvent: true
+  hydrogen: "no"                 # all | yes | no
+  adp: "iso"                     # fix | iso | aniso
+
+quantify:
+  alpha: 0.05                    # level of the null (reference) Z thresholds
+  null_draws: 100000             # uniform draws over the cell for the null region
+  shell_min: 2.0                 # distance shell (A) to the nearest protein atom
+  shell_max: 4.0
+  seed: 42                       # null sampling and cycle bootstrap
+  support_site: null             # [x, y, z] in A: write the support table for this site
+  support_radius: 0.0            # 0 = value at the site, > 0 = mean over a sphere
+  support_pdb: false             # also write the model with support t in the B column
+  support_max_dist: 6.0          # rank only units with an atom within this distance (A) of the site
+  persistence_tau: null          # sigma level kappa: persistence = fraction of maps with rho_k > kappa * rms(map k); 1.0 = the usual 1 sigma contour
+  bimodality_map: false
+  robust_maps: false             # median / MAD / robust Z maps
+  z_interval: null               # null | analytic | bootstrap
+  n_boot: 200                    # cycle-bootstrap resamples
+
+analyse:
+  shell_min: 2.0                 # distance shell (A) of the non-protein thresholds
+  shell_max: 4.0
+  profile_step: 0.2              # radial profile shells (A)
+  profile_max: 1.6
+  profile_directions: 64

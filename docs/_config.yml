@@ -29,3 +29,4 @@ exclude:
   - Gemfile.lock
   - vendor/
   - theory.md
+  - superpowers/

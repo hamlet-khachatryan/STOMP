@@ -186,7 +186,8 @@ def sample_ids(
 
     # disjoint chunks (<=0.5) or sliding omission (>0.5)
     if fraction <= 0.5:
-        sample_size = max(1, round(remaining_n * fraction))
+        # exactly L near-equal blocks per cycle, so every unit is omitted once per cycle; effective p = 1/L
+        n_blocks = min(remaining_n, max(2, round(1.0 / fraction)))
 
         for _ in range(iterations):
             permuted = list(remaining)
@@ -196,10 +197,10 @@ def sample_ids(
             else:
                 random.shuffle(permuted)
 
-            for i in range(0, remaining_n, sample_size):
-                selected = permuted[i : i + sample_size]
+            for block in np.array_split(np.arange(remaining_n), n_blocks):
+                selected = [permuted[i] for i in block]
                 # final omitted selection: always_omit_in + selected (cover omitted part)
-                yield list(always_omit_in) + list(selected)
+                yield list(always_omit_in) + selected
     else:
         omit_size = max(1, round(remaining_n * (1.0 - fraction)))
         for _ in range(iterations):

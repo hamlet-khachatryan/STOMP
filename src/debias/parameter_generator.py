@@ -3,13 +3,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional, Tuple
 import itertools
+import json
+import os
 
 import eliot
 import gemmi
 
 from debias.phenix_param_parser import ParameterFile
 from debias.omission_sampler import stochastic_omission_sampler
-from debias.config import DebiasConfig
+from debias.config import (
+    DebiasConfig,
+    get_backend,
+    resolve_hydrogen,
+    resolve_monlib,
+    resolve_omission_type,
+)
 from debias.omission_table import (
     build_omission_matrix,
     omission_sparse_map,
@@ -128,6 +136,42 @@ def _detect_mtz_labels(
         return f_label, rfree_label
 
 
+def _resolve_labels(cfg: DebiasConfig, crystal: Tuple[str, str, str]) -> Tuple[str, str]:
+    """
+    Resolve the amplitude+sigma and R-free labels for a crystal.
+
+    Config overrides win; missing labels are auto-detected from the MTZ file.
+    """
+    stem = crystal[0]
+    f_label: Optional[str] = cfg.debias.mtz_f_labels or None
+    rfree_label: Optional[str] = cfg.debias.mtz_rfree_label or None
+
+    f_source = "config_override" if f_label is not None else "auto_detected"
+    rfree_source = "config_override" if rfree_label is not None else "auto_detected"
+
+    if f_label is None or rfree_label is None:
+        detected_f, detected_rfree = _detect_mtz_labels(crystal[2], stem)
+        if f_label is None:
+            f_label = detected_f
+        if rfree_label is None:
+            rfree_label = detected_rfree
+
+    eliot.log_message(
+        message_type="debias:mtz_labels_resolved",
+        crystal_id=stem,
+        f_label=f_label,
+        f_label_source=f_source,
+        rfree_label=rfree_label,
+        rfree_label_source=rfree_source,
+    )
+    print(
+        f"[{stem}] MTZ labels — data: {f_label!r} ({f_source})"
+        f"  r_free: {rfree_label!r} ({rfree_source})"
+    )
+
+    return f_label, rfree_label
+
+
 def generate_parameter_files(
     cfg: DebiasConfig, dirs: dict, crystal: Tuple[str, str, str]
 ) -> List[Path]:
@@ -141,6 +185,9 @@ def generate_parameter_files(
     Returns:
         List of generated parameter file paths.
     """
+    if get_backend(cfg.debias) == "servalcat":
+        return _generate_servalcat_job_files(cfg, dirs, crystal)
+
     stem = crystal[0]
     ext = Path(crystal[1]).suffix.lower()  # ".pdb" or ".cif"
 
@@ -168,31 +215,7 @@ def generate_parameter_files(
     )
     param_ready.save(str(dirs["processed"] / "ready_set.params"))
 
-    f_label: Optional[str] = cfg.debias.mtz_f_labels or None
-    rfree_label: Optional[str] = cfg.debias.mtz_rfree_label or None
-
-    f_source = "config_override" if f_label is not None else "auto_detected"
-    rfree_source = "config_override" if rfree_label is not None else "auto_detected"
-
-    if f_label is None or rfree_label is None:
-        detected_f, detected_rfree = _detect_mtz_labels(crystal[2], stem)
-        if f_label is None:
-            f_label = detected_f
-        if rfree_label is None:
-            rfree_label = detected_rfree
-
-    eliot.log_message(
-        message_type="debias:mtz_labels_resolved",
-        crystal_id=stem,
-        f_label=f_label,
-        f_label_source=f_source,
-        rfree_label=rfree_label,
-        rfree_label_source=rfree_source,
-    )
-    print(
-        f"[{stem}] MTZ labels — data: {f_label!r} ({f_source})"
-        f"  r_free: {rfree_label!r} ({rfree_source})"
-    )
+    f_label, rfree_label = _resolve_labels(cfg, crystal)
 
     generated_files = []
     selections = stochastic_omission_sampler(
@@ -230,12 +253,72 @@ def generate_parameter_files(
 
         formatted_sel = _format_selection(selection, cfg.debias.omit_type)
         param_file.set("omit_map.boxing.selection", formatted_sel)
-        param_file.set("omit_map.omit_type", cfg.debias.omission_type)
+        param_file.set("omit_map.omit_type", resolve_omission_type(cfg.debias))
 
         out_path = dirs["params"] / f"{run_id}.params"
         param_file.save(str(out_path))
         generated_files.append(out_path)
 
+    return generated_files
+
+
+def _generate_servalcat_job_files(
+    cfg: DebiasConfig, dirs: dict, crystal: Tuple[str, str, str]
+) -> List[Path]:
+    """
+    Write one JSON job file per omission iteration for the Servalcat backend.
+
+    The omission map is written after all job files: it marks generation as
+    finished for the local runner.
+    """
+    stem = crystal[0]
+    ext = Path(crystal[1]).suffix.lower()  # ".pdb" or ".cif"
+
+    f_label, rfree_label = _resolve_labels(cfg, crystal)
+    monlib = resolve_monlib(cfg.servalcat)
+
+    selections = stochastic_omission_sampler(
+        structure_path=crystal[1],
+        omit_type=cfg.debias.omit_type,
+        omit_fraction=cfg.debias.omit_fraction,
+        n_iterations=cfg.debias.iterations,
+        always_omit=cfg.debias.always_omit,
+        seed=cfg.debias.seed,
+    )
+    flattened = set(list(itertools.chain.from_iterable(selections)))
+    sorted_ids = sorted(list(flattened), key=lambda x: x[1])
+
+    id_strings, mat = build_omission_matrix(sorted_ids, selections)
+    sparse_map = omission_sparse_map(id_strings, mat)
+
+    generated_files = []
+    for i, selection in enumerate(selections):
+        run_id = f"{stem}_{i}"
+        job_result_dir = dirs["results"] / run_id
+        job_result_dir.mkdir(parents=True, exist_ok=True)
+
+        job = {
+            "run_id": run_id,
+            "model": str(dirs["processed"] / f"{stem}_updated{ext}"),
+            "hklin": str(crystal[2]),
+            "labin": f"{f_label},{rfree_label}",
+            "selection": selection,
+            "omit_type": cfg.debias.omit_type,
+            "result_dir": str(job_result_dir),
+            "monlib": monlib,
+            "ncycle": cfg.servalcat.ncycle,
+            "harmonic_sigma": cfg.servalcat.harmonic_sigma,
+            "no_solvent": cfg.servalcat.no_solvent,
+            "hydrogen": resolve_hydrogen(cfg.servalcat),
+            "adp": cfg.servalcat.adp,
+        }
+        out_path = dirs["params"] / f"{run_id}.json"
+        tmp_path = out_path.with_name(out_path.name + ".tmp")
+        tmp_path.write_text(json.dumps(job, indent=2))
+        os.replace(tmp_path, out_path)
+        generated_files.append(out_path)
+
+    save_omission_json(dirs["metadata"] / f"{stem}_omission_map.json", sparse_map)
     return generated_files
 
 

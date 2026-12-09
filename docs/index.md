@@ -20,7 +20,7 @@ It provides a three-stage pipeline that runs on HPC clusters via SLURM:
 
 | Stage | Command | What it does |
 |---|---|---|
-| **Debias** | `stomp-debias` | Generates stochastic omit perturbation (STOMP) maps via Phenix |
+| **Debias** | `stomp-debias` | Generates stochastic omit perturbation (STOMP) maps via Phenix or Servalcat |
 | **Quantify** | `stomp-quantify` | Separates true signal from phase bias across the map ensemble |
 | **Analyse** | `stomp-analyse` | Scores every model atom against the debiased SNR map (MUSE) |
 
@@ -34,11 +34,13 @@ cd STOMP
 pip install -e ".[dev]"
 ```
 
-STOMP requires the **Phenix Software Suite** for STOMP map calculation. Load it before submitting any SLURM jobs:
+STOMP map calculation needs **either** the **Phenix Software Suite** **or** Servalcat (installed with STOMP) plus the CCP4 monomer library. For Phenix, load it before submitting any SLURM jobs:
 
 ```bash
 module load phenix
 ```
+
+For Servalcat, set `debias.refinement_backend: "servalcat"` and provide the monomer library. See the [Debias guide](guides/debias#choosing-a-refinement-backend).
 
 ---
 
@@ -53,7 +55,7 @@ debias:
   reflections_path: "/data/target.mtz"
   omit_type: "atoms"
   omit_fraction: 0.1
-  iterations: 5
+  iterations: 10
   seed: 42
 
 paths:
@@ -137,8 +139,8 @@ Quantification results are stored in `<work_dir>/<run_name>/<crystal>/quantify_r
 |------------------------|-------------------------------------------------------------------------------|
 | `{stem}_mean.ccp4`     | STOMP$_{\mu}$ map: average over the STOMP ensemble                            |
 | `{stem}_std.ccp4`      | STOMP$_{\sigma}$ map: voxel-wise standard deviation map of the STOMP ensemble |
-| `{stem}_snr.ccp4`      | STOMP$_{SNR}$ map:  voxel-wise signal-to-noise ratio map               |
-| `{stem}_p_values.ccp4` | voxel-wise signal probability map derived from the STOMP$_{SNR}$ map    |
+| `{stem}_snr.ccp4`      | STOMP$_{SNR}$ map: omission Z (mean / omission SD)                     |
+| `{stem}_p_value.ccp4`  | voxel-wise signal probability map derived from the STOMP$_{SNR}$ map    |
 
 Analysis results land in `<work_dir>/<run_name>/<crystal>/analyse_results/`:
 

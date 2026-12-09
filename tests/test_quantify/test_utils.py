@@ -84,3 +84,57 @@ def test_find_experiments_screening(tmp_path):
 def test_find_experiments_missing_path():
     with pytest.raises(FileNotFoundError):
         list(find_experiments("/nonexistent/path"))
+
+
+def _mtz_with(tmp_path, name="m", **amps):
+    import gemmi
+    import numpy as np
+
+    mtz = gemmi.Mtz(with_base=True)
+    mtz.spacegroup = gemmi.find_spacegroup_by_name("P 1")
+    mtz.set_cell_for_all(gemmi.UnitCell(20, 20, 20, 90, 90, 90))
+    ds = mtz.add_dataset("d")
+    for label in amps:
+        phase = "PH" + label if label.startswith("2FOFC") else None
+        if label.startswith("FWT"):
+            phase = label.replace("FWT", "PHWT")
+        mtz.add_column(label, "F", dataset_id=ds.id)
+        mtz.add_column(phase, "P", dataset_id=ds.id)
+    hkl = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0]]
+    rows = []
+    for h in hkl:
+        row = list(h)
+        for label, amp in amps.items():
+            row += [amp, 0.0]
+        rows.append(row)
+    mtz.set_data(np.array(rows, dtype=np.float32))
+    path = tmp_path / f"{name}_{len(list(tmp_path.glob('*.mtz')))}.mtz"
+    mtz.write_to_file(str(path))
+    return path
+
+
+def _map_max(ccp4_map):
+    return float(ccp4_map.grid.array.max())
+
+
+def test_read_mtz_prefers_nofill_over_fwt(tmp_path):
+    from quantify.utils import read_mtz
+
+    path = _mtz_with(tmp_path, FWT=1.0, FWT_nofill=5.0)
+    ref = _mtz_with(tmp_path, FWT=5.0)
+    assert _map_max(read_mtz(path)) == pytest.approx(_map_max(read_mtz(ref)))
+
+
+def test_read_mtz_phenix_labels_win(tmp_path):
+    from quantify.utils import read_mtz
+
+    path = _mtz_with(tmp_path, **{"2FOFCWT": 5.0, "FWT_nofill": 1.0})
+    ref = _mtz_with(tmp_path, **{"2FOFCWT": 5.0})
+    assert _map_max(read_mtz(path)) == pytest.approx(_map_max(read_mtz(ref)))
+
+
+def test_read_mtz_falls_back_to_fwt(tmp_path):
+    from quantify.utils import read_mtz
+
+    path = _mtz_with(tmp_path, FWT=3.0)
+    assert _map_max(read_mtz(path)) > 0

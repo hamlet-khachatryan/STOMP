@@ -1,0 +1,1 @@
+test_model|<DATA>/test_model.pdb|<DATA>/test_reflections.mtz

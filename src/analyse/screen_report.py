@@ -68,6 +68,15 @@ def _resolve_original_mtz(screening_dir: Path, paths: Dict[str, Path]) -> Option
             except OSError:
                 pass
 
+        job_file = root / "params" / f"{stem}_0.json"
+        if job_file.exists():
+            try:
+                p = Path(json.loads(job_file.read_text(encoding="utf-8"))["hklin"])
+                if p.exists():
+                    return p
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+
     return None
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import List, Sequence, Tuple, Dict
 import numpy as np
 import json
+import os
 
 from debias.omission_sampler import AnyID
 
@@ -98,5 +99,7 @@ def save_omission_json(
     """
     outp = Path(out_path)
     outp.parent.mkdir(parents=True, exist_ok=True)
-    with outp.open("w", encoding="utf-8") as f:
+    tmp = outp.with_name(outp.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
         json.dump(sparse_map, f, indent=2)
+    os.replace(tmp, outp)

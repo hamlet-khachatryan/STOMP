@@ -14,13 +14,18 @@ import eliot
 import gemmi
 import numpy as np
 
-from analyse.muse.aggregation import aggregate_by_residue, compute_opia
+from analyse.muse.aggregation import aggregate_by_residue
 from analyse.muse.config import MUSEConfig, default_config
-from analyse.muse.diagnostics import run_diagnostics
 from analyse.muse.io import compute_map_statistics, load_map, load_structure
-from analyse.muse.ownership import AtomId, find_covalent_neighbors
+from analyse.muse.ownership import AtomId
 from analyse.muse.radii import get_atom_radius
-from analyse.muse.scoring import AtomScore, MUSEResult, score_protein_atom, score_water_atom
+from analyse.muse.scoring import AtomScore, MUSEResult
+from quantify.statistical_model import (
+    atom_descriptors,
+    null_thresholds,
+    profile_radii,
+    radial_profile,
+)
 
 _WATER_RESIDUE_NAMES: Set[str] = {"HOH", "WAT", "DOD", "H2O", "SOL"}
 _OXYGEN_VDW_RADIUS: float = 1.52
@@ -121,25 +126,99 @@ def _get_nearby_atoms(
         nearby.append((nbr_id, positions[nbr_id], radii.get(nbr_id, 1.0)))
     return nearby
 
+def _descriptor_thresholds(
+    grid: gemmi.FloatGrid,
+    resolution: float,
+    null_points: dict,
+    alpha: float,
+    shell: Tuple[float, float],
+    radii: np.ndarray,
+    n_directions: int,
+) -> Dict[str, float]:
+    """
+    Null thresholds of the ball mean (EDIA radius of C, and of O for the
+    non-protein rule) and the radial contrast, from the same descriptors
+    evaluated at the solvent null points sampled by stomp-quantify
+    """
+
+    profile = radial_profile(grid, null_points["xyz"], radii, n_directions)
+    ball_c, contrast = atom_descriptors(profile, radii, get_atom_radius("C", 0, resolution))
+    ball_o, _ = atom_descriptors(profile, radii, get_atom_radius("O", 0, resolution))
+    d = null_points["distance"]
+    shell_key = f"shell_{shell[0]:g}_{shell[1]:g}"
+    ball = null_thresholds(ball_c, d, alpha, *shell)
+    contr = null_thresholds(contrast, d, alpha, *shell)
+    return {
+        "ball_pooled": ball["pooled"],
+        "ball_shell": ball[shell_key],
+        "contrast_pooled": contr["pooled"],
+        "contrast_shell": contr[shell_key],
+        # two descriptors at alpha/2 each keep the per-atom level at alpha
+        "ball_shell_half_alpha": null_thresholds(ball_o, d, alpha / 2, *shell)[shell_key],
+        "contrast_shell_half_alpha": null_thresholds(contrast, d, alpha / 2, *shell)[shell_key],
+    }
+
+
 def run_muse(
     map_path: str,
     structure_path: str,
     resolution: float,
     config: Optional[MUSEConfig] = None,
     skip_hydrogens: bool = True,
-    run_error_diagnostics: bool = True,
+    run_error_diagnostics: Optional[bool] = None,
+    null_points: Optional[dict] = None,
+    alpha: float = 0.05,
+    shell: Tuple[float, float] = (2.0, 4.0),
+    profile_step: float = 0.2,
+    profile_max: float = 1.6,
+    profile_directions: int = 64,
 ) -> MUSEResult:
     """
-    Run the full MUSE scoring pipeline and return a MUSEResult
+    Score every atom by its ball mean and radial contrast in the map and
+    return a MUSEResult
+
+    Protein atoms pass when ball_mean >= the pooled null ball threshold (alpha).
+    Waters, ions and ligand atoms pass when radial_contrast or ball_mean
+    reaches its 2-4 A shell threshold at alpha/2. score is the ball mean for
+    protein atoms and the radial contrast otherwise. Without null_points the
+    descriptors are computed but no atom passes and OPIA is NaN.
+
+    Args:
+        null_points: Dict with 'xyz' (N, 3), 'distance' (N,), 'cell' and
+            'grid_shape' from stomp-quantify's null_points npz.
+        alpha: Significance level of the null thresholds.
+        shell: Distance shell (A) to the protein for the non-protein thresholds.
+        profile_step, profile_max, profile_directions: Radial profile shells.
     """
 
     if config is None:
         config = default_config()
+    if run_error_diagnostics is not None:
+        message = (
+            "run_error_diagnostics is ignored since C5 "
+            "(MUSE scoring replaced by ball mean / radial contrast)"
+        )
+        print(f"Warning: {message}")
+        eliot.log_message(message_type="muse:warning", reason=message)
+    if profile_max < 1.6 - 1e-6:
+        raise ValueError(f"profile_max must reach 1.6 A for the radial contrast, got {profile_max}")
 
     with eliot.start_action(action_type="muse:load_inputs"):
         grid = load_map(map_path)
         structure = load_structure(structure_path)
         mean, sigma = compute_map_statistics(grid, config.map_normalization)
+
+    if null_points is not None:
+        cell = grid.unit_cell
+        map_cell = [cell.a, cell.b, cell.c, cell.alpha, cell.beta, cell.gamma]
+        if not np.allclose(null_points["cell"], map_cell, atol=1e-3) or list(
+            null_points["grid_shape"]
+        ) != list(grid.shape):
+            raise ValueError(
+                f"Null points were sampled on cell {list(null_points['cell'])}, grid "
+                f"{list(null_points['grid_shape'])}, but the map has cell {map_cell}, grid "
+                f"{list(grid.shape)}. Re-run stomp-quantify for this map."
+            )
 
     model = structure[0]
 
@@ -147,9 +226,6 @@ def run_muse(
         positions, radii, is_water_map, metadata = _build_atom_registry(
             model, resolution, config, skip_hydrogens
         )
-        cov_neighbors = find_covalent_neighbors(model, config.ownership.covalent_bond_tolerance)
-        max_search_r = 2.0 * max(radii.values(), default=2.0) + 3.0
-        ns = _build_neighbor_search(model, structure.cell, max_search_r, skip_hydrogens)
 
     eliot.log_message(
         message_type="muse:registry_built",
@@ -158,80 +234,75 @@ def run_muse(
         map_sigma=round(float(sigma), 4),
     )
 
-    oxy = gemmi.Element("O")
-    oxygen_cov_r: float = float(oxy.covalent_r)
-    atom_scores: List[AtomScore] = []
+    is_protein: Dict[AtomId, bool] = {}
+    for chain_idx, chain in enumerate(model):
+        for res_idx, residue in enumerate(chain):
+            for atom_idx, _ in enumerate(residue):
+                is_protein[(chain_idx, res_idx, atom_idx)] = residue.het_flag == "A"
 
-    with eliot.start_action(action_type="muse:scoring", n_atoms=len(positions)):
-        for chain_idx, chain in enumerate(model):
-            for res_idx, residue in enumerate(chain):
-                water = _is_water(residue)
-                for atom_idx, atom in enumerate(residue):
-                    if skip_hydrogens and atom.element in (
-                        gemmi.Element("H"), gemmi.Element("D")
-                    ):
-                        continue
-                    if atom.altloc not in ("\x00", " ", "A", ""):
-                        continue
+    atom_ids = list(positions)
+    shell_r = profile_radii(profile_step, profile_max)
+    nan = float("nan")
+    thresholds: Dict[str, float] = {}
 
-                    atom_id: AtomId = (chain_idx, res_idx, atom_idx)
-                    if atom_id not in positions:
-                        continue
+    with eliot.start_action(action_type="muse:scoring", n_atoms=len(atom_ids)):
+        xyz = np.array([positions[a] for a in atom_ids]).reshape(-1, 3)
+        atom_r = np.array([radii[a] for a in atom_ids])
+        ball, contrast = atom_descriptors(
+            radial_profile(grid, xyz, shell_r, profile_directions), shell_r, atom_r
+        )
+        if null_points is not None:
+            thresholds = _descriptor_thresholds(
+                grid, resolution, null_points, alpha, shell, shell_r, profile_directions
+            )
 
-                    pos = positions[atom_id]
-                    radius = radii[atom_id]
-                    chain_id, res_name, seq_id, ins_code, atom_name, element = metadata[atom_id]
+        atom_scores: List[AtomScore] = []
+        for i, atom_id in enumerate(atom_ids):
+            chain_id, res_name, seq_id, ins_code, atom_name, element = metadata[atom_id]
+            if is_protein[atom_id]:
+                score = ball[i]
+                ball_threshold = thresholds.get("ball_pooled", nan)
+                contrast_threshold = nan
+                passes = bool(ball[i] >= ball_threshold)
+            else:
+                score = contrast[i]
+                ball_threshold = thresholds.get("ball_shell_half_alpha", nan)
+                contrast_threshold = thresholds.get("contrast_shell_half_alpha", nan)
+                passes = bool(contrast[i] >= contrast_threshold or ball[i] >= ball_threshold)
+            atom_scores.append(AtomScore(
+                chain_id=chain_id,
+                residue_name=res_name,
+                residue_seq_id=seq_id,
+                insertion_code=ins_code,
+                atom_name=atom_name,
+                element=element,
+                score=float(score),
+                score_positive=nan,
+                score_negative=nan,
+                is_water=is_water_map[atom_id],
+                has_missing_density=not passes,
+                has_unaccounted_density=nan,
+                radius_used=radii[atom_id],
+                n_grid_points=nan,
+                atom_id=atom_id,
+                ball_mean=float(ball[i]),
+                radial_contrast=float(contrast[i]),
+                ball_threshold=ball_threshold,
+                contrast_threshold=contrast_threshold,
+                passes=passes,
+            ))
 
-                    if water:
-                        score, score_pos, score_neg, n_pts = score_water_atom(
-                            atom_pos=pos,
-                            grid=grid,
-                            mean=mean,
-                            sigma=sigma,
-                            covalent_radius=oxygen_cov_r,
-                            vdw_radius=_OXYGEN_VDW_RADIUS,
-                            config=config,
-                        )
-                    else:
-                        gemmi_pos = gemmi.Position(pos[0], pos[1], pos[2])
-                        nearby = _get_nearby_atoms(atom_id, gemmi_pos, radius, ns, positions, radii)
-                        score, score_pos, score_neg, n_pts = score_protein_atom(
-                            atom_pos=pos,
-                            atom_radius=radius,
-                            atom_id=atom_id,
-                            grid=grid,
-                            mean=mean,
-                            sigma=sigma,
-                            covalent_neighbors=cov_neighbors,
-                            nearby_atoms=nearby,
-                            config=config,
-                        )
-
-                    atom_scores.append(AtomScore(
-                        chain_id=chain_id,
-                        residue_name=res_name,
-                        residue_seq_id=seq_id,
-                        insertion_code=ins_code,
-                        atom_name=atom_name,
-                        element=element,
-                        score=score,
-                        score_positive=score_pos,
-                        score_negative=score_neg,
-                        is_water=water,
-                        radius_used=radius,
-                        n_grid_points=n_pts,
-                        atom_id=atom_id,
-                    ))
-
-    eliot.log_message(message_type="muse:scoring_complete", n_atoms_scored=len(atom_scores))
-
-    if run_error_diagnostics:
-        with eliot.start_action(action_type="muse:diagnostics"):
-            run_diagnostics(atom_scores=atom_scores, config=config.aggregation)
+    eliot.log_message(
+        message_type="muse:scoring_complete", n_atoms_scored=len(atom_scores), **thresholds
+    )
 
     with eliot.start_action(action_type="muse:aggregation"):
         residue_scores = aggregate_by_residue(atom_scores, config.aggregation)
-        opia = compute_opia(atom_scores, cov_neighbors, config.aggregation.opia_threshold)
+        opia = (
+            float(np.mean([a.passes for a in atom_scores]))
+            if atom_scores and thresholds
+            else nan
+        )
 
     eliot.log_message(
         message_type="muse:aggregation_complete",
@@ -246,6 +317,7 @@ def run_muse(
         global_mean=mean,
         global_sigma=sigma,
         config=config,
+        thresholds=thresholds,
     )
 
 def export_atom_csv(result: MUSEResult, output_path: str) -> None:
@@ -258,6 +330,7 @@ def export_atom_csv(result: MUSEResult, output_path: str) -> None:
         "atom_name", "element", "score", "score_positive", "score_negative",
         "is_water", "has_missing_density", "has_unaccounted_density",
         "radius_used", "n_grid_points",
+        "ball_mean", "radial_contrast", "ball_threshold", "contrast_threshold", "passes",
     ]
     _write_csv(output_path, fieldnames, [
         {
@@ -275,6 +348,11 @@ def export_atom_csv(result: MUSEResult, output_path: str) -> None:
             "has_unaccounted_density": a.has_unaccounted_density,
             "radius_used": f"{a.radius_used:.4f}",
             "n_grid_points": a.n_grid_points,
+            "ball_mean": f"{a.ball_mean:.6f}",
+            "radial_contrast": f"{a.radial_contrast:.6f}",
+            "ball_threshold": f"{a.ball_threshold:.6f}",
+            "contrast_threshold": f"{a.contrast_threshold:.6f}",
+            "passes": a.passes,
         }
         for a in result.atom_scores
     ])
@@ -301,10 +379,21 @@ def export_residue_csv(result: MUSEResult, output_path: str) -> None:
             "max_atom_score": f"{r.max_atom_score:.6f}",
             "n_atoms": r.n_atoms,
             "n_missing_density": sum(1 for a in r.atom_scores if a.has_missing_density),
-            "n_unaccounted_density": sum(1 for a in r.atom_scores if a.has_unaccounted_density),
+            "n_unaccounted_density": _count_flags(r.atom_scores, "has_unaccounted_density"),
         }
         for r in result.residue_scores
     ])
+
+
+def _count_flags(atom_scores: List[AtomScore], name: str) -> float:
+    """
+    Number of atoms with the flag set; NaN if the flag was not computed (NaN)
+    """
+
+    flags = [getattr(a, name) for a in atom_scores]
+    if any(f != f for f in flags):
+        return float("nan")
+    return sum(1 for f in flags if f)
 
 
 def export_summary(result: MUSEResult) -> dict:
@@ -320,7 +409,7 @@ def export_summary(result: MUSEResult) -> dict:
         "mean_atom_score": float(np.mean(scores)) if scores else 0.0,
         "median_atom_score": float(np.median(scores)) if scores else 0.0,
         "n_missing_density": sum(1 for a in result.atom_scores if a.has_missing_density),
-        "n_unaccounted_density": sum(1 for a in result.atom_scores if a.has_unaccounted_density),
+        "n_unaccounted_density": _count_flags(result.atom_scores, "has_unaccounted_density"),
         "global_mean": result.global_mean,
         "global_sigma": result.global_sigma,
     }

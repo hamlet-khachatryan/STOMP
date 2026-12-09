@@ -31,7 +31,7 @@ stomp-quantify --input_path /scratch/results/my_experiment/target_5e5z
 | `--input_path` | `-p` | *required* | Workspace root produced by `stomp-debias`.     |
 | `--stem` | `-s` | auto | Explicit experiment stem (inferred if omitted). |
 | `--k_factor` | `-k` | `1.0` | Radius multiplier K for atom ownership spheres. Set to `0` to skip bias removal and produce a plain ensemble average. |
-| `--map_cap` | `-c` | `50` | Use maps 0 to N-1 for every structure. Pass `auto` to use each structure's full omission schedule (see [Map cap](#map-cap)). |
+| `--map_cap` | `-c` | `auto` | Use maps 0 to N-1 for every structure; must hold whole omission cycles. `auto` uses each structure's full omission schedule (see [Map cap](#map-cap)). |
 | `--force` | `-f` | `False` | Overwrite existing `quantify_results/`.         |
 
 ---
@@ -90,12 +90,12 @@ Results are written to `<crystal>/quantify_results/k_{k}_cap_{cap}/`:
 
 | File | Description |
 |---|---|
-| `{stem}_signal.ccp4` | Mean debiased density (true signal) |
-| `{stem}_noise.ccp4` | Std-dev of cleaned densities (local noise) |
-| `{stem}_snr.ccp4` | Signal-to-noise ratio — input to `stomp-analyse` |
+| `{stem}_mean.ccp4` | Mean debiased density |
+| `{stem}_std.ccp4` | Omission SD of the cleaned densities (`M − 1 − |N|` degrees of freedom) |
+| `{stem}_snr.ccp4` | Omission Z (mean / omission SD) — input to `stomp-analyse` |
 | `{stem}_p_value.ccp4` | Voxel-wise significance (t-test vs bulk solvent) |
 
-A null-distribution parameter file is also saved to `metadata/` for use by `stomp-analyse` to set a data-driven significance threshold.
+`metadata/` also gets `{stem}_null_params_k{k}_cap{cap}.json` (pooled and 2–4 Å shell Z thresholds) and `{stem}_null_points_k{k}_cap{cap}.npz` (points sampled uniformly in the solvent of the full model, used by `stomp-analyse` for its thresholds). Optional maps (`--robust_maps`, `--persistence_tau`, `--bimodality_map`, `--z_interval`, `--support_site`) are listed in the [reference](../reference.md).
 
 ---
 
@@ -114,7 +114,7 @@ For each owner j:
 
 CleanedVector = D − S · B
 Signal = mean(CleanedVector)
-Noise  = std(CleanedVector)
+Noise  = sqrt(SS(CleanedVector) / (M − 1 − n_fit))   # n_fit: owners with present and omitted maps
 ```
 
 ### Plain average mode (`k=0`)
@@ -124,7 +124,7 @@ When `--k_factor 0` is passed, ownership assignment and margianal bias removal a
 ```text
 Signal = mean(D)
 Noise  = std(D)
-SNR    = Signal / Noise
+SNR    = Signal / Noise   # omission Z (mean / omission SD)
 ```
 
 ---

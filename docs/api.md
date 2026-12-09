@@ -220,7 +220,7 @@ run_muse(
     resolution: float,
     config: MUSEConfig | None = None,
     skip_hydrogens: bool = True,
-    run_error_diagnostics: bool = True,
+    run_error_diagnostics: bool | None = None,
 ) -> MUSEResult
 ```
 
@@ -233,7 +233,7 @@ Run the full MUSE scoring pipeline and return a `MUSEResult` containing per-atom
 | `resolution` | `float` | *required* | Map resolution in Å (drives atom radius lookup).              |
 | `config` | `MUSEConfig \| None` | `None` | Scoring config (`None` uses `default_config()`).              |
 | `skip_hydrogens` | `bool` | `True` | Exclude H/D atoms from scoring.                               |
-| `run_error_diagnostics` | `bool` | `True` | Compute missing-density and unaccounted-density flags.        |
+| `run_error_diagnostics` | `bool` | `None` | Ignored since C5; a warning is logged if it is set.           |
 
 **Example:**
 

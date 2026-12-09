@@ -11,3 +11,4 @@ pandas>=2.2
 pyyaml>=6.0
 requests>=2.31
 scipy>=1.13
+servalcat>=0.4.142,<0.5

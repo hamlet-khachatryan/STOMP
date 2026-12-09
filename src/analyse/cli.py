@@ -1,5 +1,7 @@
 import click
+from omegaconf import OmegaConf
 from common.cli_types import MAP_CAP
+from common.config import load_config
 from analyse.api import run_analysis
 from analyse.screen_report import generate_screen_report
 
@@ -65,18 +67,29 @@ from analyse.screen_report import generate_screen_report
     default=0.05,
     type=float,
     show_default=True,
-    help="Significance level for the null-distribution SNR threshold (p value threshold). "
-    "The SNR value at p=alpha is used as the MUSE classification threshold. Default p=0.05.",
+    help="Significance level of the atom thresholds: (1 - alpha) quantiles of the ball mean "
+    "and radial contrast at the solvent null points sampled by stomp-quantify.",
 )
+@click.option(
+    "--config",
+    type=click.Path(exists=True),
+    help="Path to external YAML configuration file (analyse: section).",
+)
+@click.option("--shell_min", type=float, help="Inner radius (A) of the non-protein threshold shell.")
+@click.option("--shell_max", type=float, help="Outer radius (A) of the non-protein threshold shell.")
+@click.option("--profile_step", type=float, help="Spacing (A) of the radial profile shells.")
+@click.option("--profile_max", type=float, help="Largest radial profile shell (A); at least 1.6.")
+@click.option("--profile_directions", type=int, help="Directions per radial profile shell.")
 def analyse_cli(input_path, stem, map_path, model_path, k_factor, map_cap,
-                num_processes, significance_alpha):
+                num_processes, significance_alpha, config, **options):
     """
-    Run MUSE density-support analysis on debiased, quantified structure(s).
-    For each experiment, scores every heavy atom against the STOMP-SNR map,
+    Run density-support analysis on debiased, quantified structure(s).
+    For each experiment, scores every heavy atom by its ball mean and radial
+    contrast in the STOMP-SNR (omission Z) map,
     and writes to analyse_results/ in each experiment directory:
 
     \b
-        {stem}_atoms.csv      per-atom MUSE scores and diagnostic flags
+        {stem}_atoms.csv      per-atom ball mean, radial contrast, threshold, passes
         {stem}_residues.csv   per-residue MUSEm aggregated scores
         {stem}_summary.json   global statistics (OPIA, counts, etc.)
         {stem}_scored.pdb     structure with MUSE scores in the B-factor column
@@ -90,6 +103,13 @@ def analyse_cli(input_path, stem, map_path, model_path, k_factor, map_cap,
         metadata/<stem>_screen_result.json           per-experiment results
         metadata/screen_summary_<timestamp>.json     run-level summary
     """
+    overrides = [f"analyse.{key}={value}" for key, value in options.items() if value is not None]
+    try:
+        params = OmegaConf.to_container(load_config(config, overrides).analyse)
+    except Exception as e:
+        click.echo(f"Configuration Error: {e}", err=True)
+        raise SystemExit(1)
+
     try:
         run_analysis(
             input_path=input_path,
@@ -100,6 +120,7 @@ def analyse_cli(input_path, stem, map_path, model_path, k_factor, map_cap,
             map_cap=map_cap,
             num_processes=num_processes,
             significance_alpha=significance_alpha,
+            params=params,
         )
     except FileNotFoundError as e:
         click.echo(f"Error: {e}", err=True)

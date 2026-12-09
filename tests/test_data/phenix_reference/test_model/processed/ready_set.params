@@ -1,0 +1,10 @@
+ready_set {
+  input {
+    pdb_file_name = <WORK>/reference/test_model/processed/test_model_no_waters.pdb
+    output_dir = <WORK>/reference/test_model/processed/
+    cif_dir_name = <WORK>/reference/test_model/processed/
+    cif_file_name = <WORK>/reference/test_model/processed/cif_file.cif
+    output_file_name = <WORK>/reference/test_model/processed/test_model_updated
+    ligand_cache_directory = <WORK>/reference/test_model/processed/
+  }
+}

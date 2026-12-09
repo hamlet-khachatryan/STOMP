@@ -1,6 +1,13 @@
 import pytest
 
-from quantify.api import MapCapError, load_ensemble, never_omitted, resolve_map_cap, schedule_length
+from quantify.api import (
+    MapCapError,
+    load_ensemble,
+    never_omitted,
+    resolve_map_cap,
+    schedule_length,
+    whole_cycle_caps,
+)
 
 
 def test_load_ensemble_missing_first_map_raises(tmp_path):
@@ -77,3 +84,14 @@ def test_never_omitted_lists_owners_cut_off_by_the_cap():
     assert never_omitted(schedule, 11) == ["A|2|GLY"]
     assert never_omitted(schedule, 20) == []
     assert never_omitted(None, 5) == []
+
+
+def test_map_cap_must_hold_whole_cycles(tmp_path):
+    results = tmp_path / "results"
+    _touch_maps(results, range(6))
+    # three units, two cycles of three maps, one unit always omitted
+    schedule = {"a": [0, 3], "b": [1, 4], "c": [2, 5], "lig": list(range(6))}
+    assert whole_cycle_caps(schedule) == [3, 6]
+    assert resolve_map_cap(results, "target", 3, n_scheduled=6, omission_map=schedule) == 3
+    with pytest.raises(MapCapError, match=r"cuts an omission cycle.*\(3, 6\)"):
+        resolve_map_cap(results, "target", 4, n_scheduled=6, omission_map=schedule)

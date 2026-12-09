@@ -77,7 +77,7 @@ Written to `<crystal>/analyse_results/`:
 
 | File | Description |
 |---|---|
-| `{stem}_atoms.csv` | Per-atom MUSE score, `score_positive`, `score_negative`, diagnostic flags |
+| `{stem}_atoms.csv` | Per-atom `ball_mean`, `radial_contrast`, `ball_threshold`, `contrast_threshold` (NaN for protein atoms), `passes`; `score` is the ball mean (protein) or radial contrast (waters, ions, ligands); MUSE-only columns are NaN |
 | `{stem}_residues.csv` | Per-residue MUSEm, min/median/max atom score, diagnostic counts |
 | `{stem}_summary.json` | Global statistics: OPIA, atom/residue counts, thresholds |
 | `{stem}_scored.pdb` | Original structure with MUSE scores in the B-factor column (×100) |
@@ -147,7 +147,7 @@ Running the script in Coot loads:
 |---|---|---------------------------------------|
 | Original MTZ reflections | Brick red `(0.80, 0.25, 0.10)` | σ = 1.0                               |
 | STOMP_μ (mean map) | Forest green `(0.14, 0.55, 0.13)` | σ = 1.0                               |
-| STOMP_SNR map | Golden `(0.85, 0.65, 0.13)` | Absolute STOMP SNR (p≤0.05) threshold |
+| STOMP_SNR map | Gold `(0.85, 0.65, 0.13)` | Absolute STOMP SNR (p≤0.05) threshold |
 
 ```bash
 # Make sure that coot is in your PATH
@@ -216,9 +216,9 @@ fig2.savefig("water_support.pdf")
 
 ## Significance threshold
 
-When null-distribution parameters are present in `metadata/` (produced by `stomp-quantify`), `stomp-analyse` automatically sets the OPIA and missing-density thresholds to the SNR value at `p = significance_alpha`. This adapts the scoring to the actual noise floor of the experiment. The threshold is reported in the **SNR (p≤0.05)** column of the screen report and embedded in `{stem}_summary.json` as `significance_snr_threshold`.
+Every atom gets two descriptors from the omission Z map: the ball mean (r²-weighted mean of shell means within its EDIA radius) and the radial contrast (mean over r ≤ 0.4 Å minus mean over 1.2–1.6 Å). Their thresholds are the `1 − significance_alpha` quantiles of the same descriptors at the solvent points `stomp-quantify` sampled (`metadata/{stem}_null_points_k{k}_cap{cap}.npz`). A protein atom passes when its ball mean reaches the pooled threshold; a water, ion or ligand atom passes when its contrast or ball mean reaches its 2–4 Å shell threshold at α/2. OPIA is the fraction of atoms that pass. All thresholds are in `{stem}_summary.json` under `thresholds`; `significance_snr_threshold` is the pooled ball-mean threshold.
 
-The SNR map and its null parameters are matched to the same quantify run: the k factor is compared as a number (`k_1` and `k_1.0` are the same run) and the cap as an integer. With `--map_cap auto` (the default) the highest cap for that k is used per structure. A run with a different k or cap is never substituted: if the map is missing the experiment is skipped with a list of the runs that exist, and if only the null parameters are missing the paper defaults are used with a warning. When `--map_path` points inside `quantify_results/k_{k}_cap_{cap}/`, that folder's k and cap are used for the null parameters. `{stem}_summary.json` records the `map_path`, `k_factor` and `map_cap` that were actually used.
+The SNR map and its null parameters are matched to the same quantify run: the k factor is compared as a number (`k_1` and `k_1.0` are the same run) and the cap as an integer. With `--map_cap auto` (the default) the highest cap for that k is used per structure. A run with a different k or cap is never substituted: if the map is missing the experiment is skipped with a list of the runs that exist, and if the null points are missing the experiment is skipped ("re-run stomp-quantify (null points missing)"). When `--map_path` points inside `quantify_results/k_{k}_cap_{cap}/`, that folder's k and cap are used for the null parameters. `{stem}_summary.json` records the `map_path`, `k_factor` and `map_cap` that were actually used.
 
 ---
 

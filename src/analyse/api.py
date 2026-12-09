@@ -5,16 +5,17 @@ import math
 import re
 import time
 import eliot
-from dataclasses import replace
 from functools import partial
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import gemmi
+import numpy as np
+from omegaconf import OmegaConf
 
+from common.config import load_config
 from common.logging import setup_eliot_logging
-from analyse.muse.config import AggregationConfig
 from analyse.muse.pipeline import (
     export_atom_csv,
     export_residue_csv,
@@ -24,7 +25,7 @@ from analyse.muse.pipeline import (
 )
 from analyse.muse.config import snr_map_config
 from analyse.screen_report import generate_screen_report
-from quantify.statistical_model import compute_significance_threshold
+from quantify.api import NULL_POINTS_VERSION
 from quantify.utils import find_experiments, get_experiment_paths
 
 
@@ -34,6 +35,7 @@ _DEFAULT_MAP_CAP = None  # highest cap quantified at this k
 # stomp-quantify writes quantify_results/k_{k}_cap_{cap}/ and metadata/{stem}_null_params_k{k}_cap{cap}.json
 _RUN_DIR_RE = re.compile(r"^k_(?P<k>.+)_cap_(?P<cap>\d+)$")
 _NULL_PARAMS_RE = re.compile(r"^_null_params_k(?P<k>.+)_cap(?P<cap>\d+)\.json$")
+_NULL_POINTS_RE = re.compile(r"^_null_points_k(?P<k>.+)_cap(?P<cap>\d+)\.npz$")
 
 
 def _parse_k_cap(text: str, pattern: re.Pattern) -> Optional[Tuple[float, int]]:
@@ -183,6 +185,43 @@ def _load_null_params(paths: dict, k_factor: float, map_cap: Optional[int]) -> O
         return json.load(fh)
 
 
+_NULL_POINT_KEYS = {"format_version", "xyz", "distance", "cell", "grid_shape", "waters_kept"}
+
+
+def _load_null_points(paths: dict, k_factor: float, map_cap: Optional[int]) -> dict:
+    """
+    Load the solvent null points stomp-quantify sampled for exactly this k_factor and map_cap.
+    Raises FileNotFoundError if they are missing and ValueError if they do not match this version
+    """
+
+    stem = paths["stem"]
+    metadata_dir = paths["metadata_dir"]
+    candidates = sorted(metadata_dir.glob(f"{stem}_null_points_k*_cap*.npz")) if metadata_dir.exists() else []
+
+    match: Optional[Path] = None
+    for path in candidates:
+        parsed = _parse_k_cap(path.name[len(stem):], _NULL_POINTS_RE)
+        if parsed is not None and _same_k(parsed[0], k_factor) and parsed[1] == map_cap:
+            if match is None or path.name == f"{stem}_null_points_k{k_factor}_cap{map_cap}.npz":
+                match = path
+
+    if match is None:
+        raise FileNotFoundError(
+            f"re-run stomp-quantify (null points missing) for k={k_factor}, cap={map_cap} in {metadata_dir}"
+        )
+
+    with np.load(match) as npz:
+        null_points = {key: npz[key] for key in npz.files}
+    missing = _NULL_POINT_KEYS - set(null_points)
+    version = int(null_points["format_version"]) if "format_version" in null_points else None
+    if missing or version != NULL_POINTS_VERSION or not bool(null_points["waters_kept"]):
+        raise ValueError(
+            f"{match.name} does not match this version of stomp-analyse (format {version}, "
+            f"expected {NULL_POINTS_VERSION}; missing keys {sorted(missing)}). Re-run stomp-quantify."
+        )
+    return null_points
+
+
 def _infer_resolution(paths: dict) -> float:
     """
     Infer resolution in Ångströms from the first available MTZ file
@@ -210,9 +249,11 @@ def _analyse_single(
     k_factor: float,
     map_cap: Optional[int],
     significance_alpha: float = 0.05,
+    params: Optional[dict] = None,
 ) -> None:
     """
-    Run MUSE analysis for one experiment and write results to analyse_results/
+    Run MUSE analysis for one experiment and write results to analyse_results/.
+    params is the analyse: section of the config
     """
 
     stem = paths["stem"]
@@ -246,7 +287,8 @@ def _analyse_single(
                 resolved_model = _resolve_model_path(paths)
 
             resolution = _infer_resolution(paths)
-        except FileNotFoundError as exc:
+            null_points = _load_null_points(paths, run_k, run_cap)
+        except (FileNotFoundError, ValueError) as exc:
             print(f"Skipping {stem}: {exc}")
             eliot.log_message(message_type="analyse:skipped", stem=stem, reason=str(exc))
             return
@@ -268,29 +310,25 @@ def _analyse_single(
             resolution_angstrom=round(resolution, 3),
         )
 
-        null_params = _load_null_params(paths, run_k, run_cap)
-        significance_threshold = None
-        base_config = snr_map_config()
-        if null_params is not None:
-            significance_threshold = compute_significance_threshold(null_params, alpha=significance_alpha)
-            config = replace(
-                base_config,
-                aggregation=AggregationConfig(
-                    opia_threshold=significance_threshold,
-                    missing_density_threshold=significance_threshold,
-                ),
+        with eliot.start_action(action_type="analyse:run_muse"):
+            result = run_muse(
+                str(resolved_map),
+                str(resolved_model),
+                resolution,
+                config=snr_map_config(),
+                null_points=null_points,
+                alpha=significance_alpha,
+                shell=(params["shell_min"], params["shell_max"]),
+                profile_step=params["profile_step"],
+                profile_max=params["profile_max"],
+                profile_directions=params["profile_directions"],
             )
-        else:
-            config = base_config
 
         eliot.log_message(
             message_type="analyse:significance_threshold",
-            threshold=significance_threshold,
-            source="null_distribution" if null_params is not None else "paper_defaults",
+            source="null_points",
+            **result.thresholds,
         )
-
-        with eliot.start_action(action_type="analyse:run_muse"):
-            result = run_muse(str(resolved_map), str(resolved_model), resolution, config=config)
 
         export_atom_csv(result, str(out_dir / f"{stem}_atoms.csv"))
         export_residue_csv(result, str(out_dir / f"{stem}_residues.csv"))
@@ -300,7 +338,13 @@ def _analyse_single(
         summary["k_factor"] = run_k
         summary["map_cap"] = run_cap
         summary["significance_alpha"] = significance_alpha
-        summary["significance_snr_threshold"] = significance_threshold
+        summary["significance_snr_threshold"] = result.thresholds["ball_pooled"]
+        summary["thresholds"] = result.thresholds
+        summary["note"] = (
+            "score is the ball mean (protein) or radial contrast (waters, ions, ligands); "
+            "MUSE-only fields (score_positive, score_negative, n_grid_points, "
+            "has_unaccounted_density) are NaN"
+        )
         with open(out_dir / f"{stem}_summary.json", "w") as fh:
             json.dump(summary, fh, indent=2)
 
@@ -332,6 +376,7 @@ def run_analysis(
     significance_alpha: float = 0.05,
     lig_resname: str = "LIG",
     neighbourhood_radius: float = 10.0,
+    params: Optional[dict] = None,
 ) -> None:
     """
     Run MUSE analysis on a single experiment or a screening directory.
@@ -345,11 +390,13 @@ def run_analysis(
     """
 
     input_path = Path(input_path)
+    if params is None:
+        params = OmegaConf.to_container(load_config().analyse)
 
     if stem:
         paths = get_experiment_paths(input_path, stem)
         paths["stem"] = stem
-        _analyse_single(paths, map_path, model_path, k_factor, map_cap, significance_alpha)
+        _analyse_single(paths, map_path, model_path, k_factor, map_cap, significance_alpha, params)
         return
 
     experiments = list(find_experiments(str(input_path)))
@@ -362,7 +409,9 @@ def run_analysis(
         )
 
     if len(experiments) == 1:
-        _analyse_single(experiments[0], map_path, model_path, k_factor, map_cap, significance_alpha)
+        _analyse_single(
+            experiments[0], map_path, model_path, k_factor, map_cap, significance_alpha, params
+        )
     else:
         print(
             f"Screening mode: {len(experiments)} experiments found, "
@@ -375,6 +424,7 @@ def run_analysis(
             k_factor=k_factor,
             map_cap=map_cap,
             significance_alpha=significance_alpha,
+            params=params,
         )
         with Pool(max(1, num_processes)) as pool:
             pool.map(worker, experiments)

@@ -1,5 +1,7 @@
+import sys
+
 import click
-from debias.api import generate_slurm_job, load_debias_config
+from debias.api import DuplicateCrystalError, generate_slurm_job, load_debias_config
 
 
 @click.group(name="debias")
@@ -33,6 +35,11 @@ def debias_cli():
     "--omit_type",
     type=click.Choice(["amino_acids", "atoms"]),
     help="Type of model elements to omit.",
+)
+@click.option(
+    "--refinement_backend",
+    type=click.Choice(["phenix", "servalcat"]),
+    help="Refinement program used for the omission jobs. Defaults to phenix.",
 )
 @click.option(
     "--omit_fraction",
@@ -114,6 +121,7 @@ def generate_params(
     screening_path,
     work_dir,
     omit_type,
+    refinement_backend,
     omit_fraction,
     always_omit,
     iterations,
@@ -149,6 +157,8 @@ def generate_params(
 
     if omit_type:
         overrides.append(f"debias.omit_type={omit_type}")
+    if refinement_backend:
+        overrides.append(f"debias.refinement_backend={refinement_backend}")
     if omit_fraction is not None:
         overrides.append(f"debias.omit_fraction={omit_fraction}")
     if always_omit is not None:
@@ -186,4 +196,63 @@ def generate_params(
         click.echo(f"Configuration Error: {e}", err=True)
         return
 
-    generate_slurm_job(cfg, force=cfg.debias.force)
+    try:
+        generate_slurm_job(cfg, force=cfg.debias.force)
+    except DuplicateCrystalError as e:
+        raise click.ClickException(str(e))
+
+
+@debias_cli.command(name="run-local")
+@click.option(
+    "--config",
+    type=click.Path(exists=True),
+    help="Path to external YAML configuration file.",
+)
+@click.option("--workers", type=click.IntRange(min=1), default=1, show_default=True, help="Parallel Servalcat jobs.")
+@click.option("--force", "-f", is_flag=True, default=False, help="Discard existing results and start over.")
+@click.option("--run_name", type=str, help="Run name.")
+@click.option("--structure_path", type=click.Path(exists=True), help="Input structure path (.pdb or .cif).")
+@click.option("--reflections_path", type=click.Path(exists=True), help="Input MTZ path.")
+@click.option("--screening_path", type=click.Path(exists=True), help="Path to the screening file.")
+@click.option("--work_dir", type=click.Path(exists=True), help="Working directory.")
+def run_local_cmd(
+    config, workers, force, run_name, structure_path, reflections_path, screening_path, work_dir
+):
+    """
+    Run Servalcat omission jobs on this machine, resuming earlier runs.
+    """
+    from debias.local_runner import run_local
+
+    overrides = []
+    if run_name:
+        overrides.append(f"debias.run_name={run_name}")
+        overrides.append(f"slurm.job_name={run_name}")
+    if structure_path:
+        overrides.append(f"debias.structure_path={structure_path}")
+    if reflections_path:
+        overrides.append(f"debias.reflections_path={reflections_path}")
+    if screening_path:
+        overrides.append(f"debias.screening_path={screening_path}")
+    if work_dir:
+        overrides.append(f"paths.work_dir={work_dir}")
+
+    try:
+        cfg = load_debias_config(config_path=config, overrides=overrides)
+    except Exception as e:
+        click.echo(f"Configuration Error: {e}", err=True)
+        sys.exit(1)
+
+    try:
+        failures = run_local(cfg, workers=workers, force=force)
+    except ValueError as e:
+        raise click.ClickException(str(e))
+    except KeyboardInterrupt:
+        click.echo("Interrupted. Run the same command again to resume.", err=True)
+        sys.exit(130)
+
+    if failures:
+        click.echo(f"{len(failures)} failure(s):")
+        for f in failures:
+            click.echo(f"  {f.crystal_id} [{f.job}]: {f.reason}")
+        sys.exit(1)
+    click.echo("All omission jobs finished.")

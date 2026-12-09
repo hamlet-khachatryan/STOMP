@@ -42,6 +42,13 @@ class AtomScore:
         radius_used: The resolution-dependent radius used for this atom
         n_grid_points: Number of grid points in this atom's sphere
         atom_id: Internal atom identifier tuple
+        ball_mean: r^2-weighted mean of the map over the atom's EDIA sphere
+        radial_contrast: Mean over r <= 0.4 A minus mean over 1.2-1.6 A
+        ball_threshold: Ball-mean threshold applied (pooled at alpha for protein,
+            2-4 A shell at alpha/2 for waters, ions and ligands)
+        contrast_threshold: Contrast threshold applied (2-4 A shell at alpha/2;
+            NaN for protein atoms)
+        passes: Whether the atom is supported above the sampled noise
     """
 
     chain_id: str
@@ -59,6 +66,11 @@ class AtomScore:
     radius_used: float = 0.0
     n_grid_points: int = 0
     atom_id: Optional[AtomId] = None
+    ball_mean: float = float("nan")
+    radial_contrast: float = float("nan")
+    ball_threshold: float = float("nan")
+    contrast_threshold: float = float("nan")
+    passes: bool = False
 
 
 @dataclass
@@ -103,6 +115,7 @@ class MUSEResult:
         global_mean: Map mean
         global_sigma: Map sigma
         config: The configuration used
+        thresholds: Null thresholds of the atom descriptors
     """
 
     atom_scores: List[AtomScore]
@@ -111,6 +124,7 @@ class MUSEResult:
     global_mean: float
     global_sigma: float
     config: MUSEConfig
+    thresholds: Dict[str, float] = field(default_factory=dict)
 
 
 def normalize_density_values(

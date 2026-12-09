@@ -6,7 +6,7 @@ nav_order: 1
 
 # Debias Guide
 
-The **Debias** module generates stochastic omit perturbation (STOMP) map ensembles. It produces SLURM sbatch scripts for HPC submission.
+The **Debias** module generates stochastic omit perturbation (STOMP) map ensembles. It produces SLURM sbatch scripts for HPC submission, or, with the Servalcat backend, can run the jobs directly on the current machine.
 
 ---
 
@@ -42,7 +42,7 @@ debias:
   reflections_path: "/data/target.mtz"
   omit_type: "atoms"
   omit_fraction: 0.1
-  iterations: 5
+  iterations: 10
   seed: 42
 
 paths:
@@ -77,6 +77,100 @@ jid=$(sbatch --parsable --dependency=afterok:$jid sbatch/submit_omission_1.slurm
 
 ---
 
+## Choosing a refinement backend
+
+Omission jobs are refined with **Phenix** (the default) or **Servalcat**. Select one with `debias.refinement_backend`:
+
+```yaml
+# run.yaml
+debias:
+  run_name: "my_experiment"
+  structure_path: "/data/target.pdb"
+  reflections_path: "/data/target.mtz"
+  refinement_backend: "servalcat"   # phenix | servalcat
+
+paths:
+  work_dir: "/scratch/results"      # required with Servalcat
+
+servalcat:
+  monlib_path: "/opt/monomers"      # or set $CLIBD_MON
+  ncycle: 10
+  harmonic_sigma: 0.1               # null turns harmonic restraints off
+  no_solvent: true
+  hydrogen: "no"                    # all | yes | no
+  adp: "iso"                        # fix | iso | aniso
+```
+
+The `servalcat` section is optional; the values above are the defaults except `monlib_path`. With Servalcat, configuration fails before anything is written if `paths.work_dir` is missing, or if a setting is out of range: `hydrogen` must be `all`, `yes` or `no` (YAML reads unquoted `no` and `yes` as booleans, and these are accepted as the same values), `adp` must be `fix`, `iso` or `aniso`, `ncycle` must be a positive integer, and `harmonic_sigma` must be `null` or positive. The same choice is available as `--refinement_backend servalcat` on `generate-params`. Existing configs without these keys keep using Phenix and produce the same parameter files and SLURM scripts as before.
+
+With Servalcat, nothing in the run needs Phenix. Servalcat is installed with STOMP, and its jobs are run through the Python interpreter that generated them.
+
+### Monomer library
+
+Servalcat needs the CCP4 monomer library, which `pip` cannot install. Either install CCP4 (which provides it and sets `$CLIBD_MON`) or clone the library:
+
+```bash
+git clone https://github.com/MonomerLibrary/monomers /opt/monomers
+export CLIBD_MON=/opt/monomers
+```
+
+STOMP uses `servalcat.monlib_path` first, then `$CLIBD_MON`. If neither is set, configuration fails before anything is written, with an error naming both options. If the chosen directory does not exist, it fails the same way, with an error naming that path.
+
+### Omission type
+
+`omission_type` is `anneal` for Phenix and `refine` for Servalcat when unset. Servalcat cannot do simulated annealing, so `anneal` or `simple` with Servalcat is an error. An explicit value is always respected for Phenix.
+
+### Running Servalcat jobs
+
+There are two ways to run the jobs.
+
+**On this machine** with `run-local`, which takes the same config as `generate-params`:
+
+```bash
+stomp-debias run-local --config run.yaml --workers 4
+```
+
+`--workers` sets how many Servalcat jobs run in parallel (default `1`); each job is limited to one thread. `run-local` supports only the Servalcat backend and refuses Phenix configs with a pointer to SLURM submission.
+
+A failed job does not stop the others. All failures are listed at the end and the command exits with status 1. Interrupting with Ctrl-C exits with status 130.
+
+**On a cluster** with SLURM: run `generate-params` and submit the scripts as described above. The scripts have no `module load phenix` and call the interpreter recorded when they were generated.
+
+### Resuming and `--force`
+
+Run the same `run-local` command again after a failure or interruption. For each crystal, `run-local` reuses its existing job files and omission map, and runs only the jobs whose final MTZ is missing. It does not resample, so the maps already on disk stay consistent with the omission map. A crystal with a missing map is therefore not regenerated or resampled; it is done only once every one of its maps exists. Config changes are not applied to a resumed crystal.
+
+Every reused crystal is reported, including one that is already finished. If `ncycle`, `harmonic_sigma`, `no_solvent`, `hydrogen` or `adp` differ from the crystal's first job file, a warning on stderr names them and says that `--force` applies them.
+
+Pass `--force` / `-f` to delete a crystal's generated folders (`processed`, `params`, `results`, `metadata`) and its downstream results (`quantify_results`, `analyse_results`), then start over, including resampling. Nothing else in the crystal's folder is deleted. If a deletion fails, that crystal is reported as a failure and not regenerated.
+
+```bash
+stomp-debias run-local --config run.yaml --force
+```
+
+`run-local` takes only the `--force` flag. It ignores `debias.force` in YAML, so a config setting cannot delete results.
+
+`run-local` refuses a crystal whose existing results it cannot resume from, for example maps made by Phenix or left by an interrupted `--force`, and reports it as a failure. Use `--force` or a new `run_name`. A crystal with no maps and no omission map, such as one left by an interrupted `generate-params`, is generated again from the start.
+
+### Differences from Phenix
+
+Servalcat is a substitute for the same task, not an identical one:
+
+- **No simulated annealing** and no `simple` omission. Only `refine` is available.
+- **Bulk solvent is removed from the whole crystal** by default (`no_solvent: true`, Servalcat `--no_solvent`), not only from the omitted regions. This is not equivalent to Phenix's `exclude_bulk_solvent=True`. Set `no_solvent: false` to use standard bulk-solvent modelling.
+- **No NQH flips** (Asn/Gln/His side-chain flips are not corrected).
+- **No automatic twin detection.** Servalcat's `--twin` is not switched on automatically for twinned data.
+- **IT92 scattering factors** are used, not `n_gaussian`.
+- **Intensities are used directly** when they are selected, either because no recognised amplitude pair exists or through `mtz_f_labels`, rather than being converted with French-Wilson as Phenix does. Amplitudes are used whenever a recognised pair exists (same detection order as Phenix).
+- Preprocessing is done with gemmi instead of `phenix.pdbtools` and `phenix.ready_set`, and the omitted atoms are deleted from the model rather than selected in a Phenix parameter file. A job whose selection matches no atoms still runs and prints a warning on stderr, because atoms that preprocessing removed, such as hydrogens, are legitimately absent.
+- Refinement settings mirror the Phenix template: harmonic restraints at sigma 0.1 on every protein chain, no hydrogens, isotropic ADPs and 10 cycles. These are adjustable under `servalcat`.
+- Maps are read from the `FWT_nofill` / `PHWT_nofill` columns, which corresponds to the Phenix template's `fill_missing_f_obs = False`. A job fails if its MTZ lacks either column. `stomp-quantify` and `stomp-analyse` run unchanged on the result.
+- `phenix_version` is ignored.
+
+**Servalcat's maps have not been benchmarked against Phenix's.** Do not assume the two backends give equivalent maps or equivalent downstream scores. Testing so far was done on one crystal at one resolution, without a Phenix comparison.
+
+---
+
 ## Python API
 
 ```python
@@ -105,6 +199,8 @@ stomp-debias generate-params \
 ```
 
 The CSV must contain `PDB` (or `CIF`/`structure`) and `MTZ` columns. For SQLite files (Diamond XChem SoakDB), the module queries `mainTable` and filters for outcomes `4 - CompChem ready`, `5 - Deposition ready`, and `6 - Deposited`.
+
+> **Warning:** a CSV crystal's ID comes from the structure filename only, so `x/m.pdb` and `y/m.pdb` both become `m` and share one output folder. With Servalcat, `generate-params` and `run-local` stop with an error listing the colliding rows before generating anything. With Phenix this is not checked and the rows overwrite each other, so give every structure file a unique name.
 
 ---
 
@@ -225,20 +321,24 @@ debias:
     ├── metadata/
     │   └── {stem}_omission_map.json
     ├── params/
-    │   ├── {stem}_0.params
+    │   ├── {stem}_0.params          # Phenix
+    │   ├── {stem}_0.json            # Servalcat job file (replaces .params)
     │   └── ...
     └── results/
         ├── {stem}_0/{stem}_0.mtz
+        ├── {stem}_0/servalcat/      # Servalcat only: omit model, log, scratch output
         └── ...
 ```
 
-`{stem}` is derived from the input structure filename.
+`{stem}` is derived from the input structure filename. With Servalcat, each `{stem}_{i}.json` job file records the model, reflections, labels, omitted selection, output paths and Servalcat settings of one omission job, and `results/{stem}_{i}/servalcat/{stem}_{i}.log` is that job's Servalcat log.
 
 ---
 
 ## Re-run behaviour
 
-By default, crystals whose first perturbation map (`results/<stem>_0/<stem>_0.mtz`) already exists are skipped. Pass `--force` / `-f` or set `debias.force: true` in YAML to regenerate everything:
+For Servalcat runs with `run-local`, see [Resuming and `--force`](#resuming-and---force). The rest of this section describes `generate-params`.
+
+With Phenix, crystals whose first perturbation map (`results/<stem>_0/<stem>_0.mtz`) already exists are skipped by default. Pass `--force` / `-f` or set `debias.force: true` in YAML to regenerate everything; existing maps are not deleted:
 
 ```bash
 stomp-debias generate-params --config run.yaml --force
@@ -248,6 +348,13 @@ stomp-debias generate-params --config run.yaml --force
 debias:
   force: true
 ```
+
+With Servalcat, generating resamples the omission map, so maps from an earlier sampling must not survive it:
+
+- Without force, a crystal with any map (`results/*/*.mtz`) is skipped with the message `use run-local to resume or --force to discard`. A crystal with no maps is generated again.
+- With `--force` / `-f` or `debias.force: true`, the crystal's `processed`, `params`, `results`, `metadata`, `quantify_results` and `analyse_results` folders are deleted before generating. Nothing else in the crystal's folder is deleted. If a deletion fails, that crystal is skipped with a message and not generated.
+
+`debias.force: true` in YAML therefore deletes these folders on every `generate-params` run with that config. Prefer the flag.
 
 ---
 
