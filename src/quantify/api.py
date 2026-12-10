@@ -764,7 +764,9 @@ def _quantify_single(
                 thr = null_params["thresholds"]
                 shell = [params["shell_min"], params["shell_max"]]
                 z_shell = thr[f"shell_{shell[0]:g}_{shell[1]:g}"]
-                finite = lambda v: v if np.isfinite(v) else None  # JSON has no NaN
+                def finite(v):
+                    return v if np.isfinite(v) else None  # JSON has no NaN
+
                 meta = {
                     "stem": stem,
                     "resolution": round(resolution, 3),
