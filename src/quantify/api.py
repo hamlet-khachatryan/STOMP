@@ -428,14 +428,16 @@ def _write_site_dependence(
         p_zw = z_without[s_idx, u_idx]
 
         atoms = model["atoms"]
-        site_name = ["|".join(str(x) for x in atoms[i][:4] + [al]) for i, al in zip(site_idx, site_altlocs)]
+        # "\x00" is gemmi's blank altloc; csv.writer on Python <= 3.10 cannot write it
+        site_name = ["|".join(str(x) for x in atoms[i][:4] + [al.replace("\x00", "")])
+                     for i, al in zip(site_idx, site_altlocs)]
         with open(out_dir / f"{stem}_site_dependence.csv", "w", newline="") as fh:
             writer = csv.writer(fh)
             writer.writerow(["site", "site_class", "site_Z", "site_Z_snr", "site_S", "unit", "distance",
                              "n_omitted", "imprint", "t", "Z_without"])
             for s, j, d, b, t_value, zw in zip(s_idx, u_idx, dist, p_imprint, p_t, p_zw):
                 writer.writerow([site_name[s], classes[s], round(z_site[s], 4), round(z_snr[s], 4),
-                                 round(noise[s], 4), units[j], round(d, 3), int(n_omitted[j]),
+                                 round(noise[s], 4), str(units[j]).replace("\x00", ""), round(d, 3), int(n_omitted[j]),
                                  round(b, 4), round(t_value, 3), round(zw, 4)])
 
         pairs = [[] for _ in site_idx]
@@ -546,7 +548,7 @@ def _write_optional_maps(
             with open(out_dir / f"{stem}_support.csv", "w", newline="") as fh:
                 writer = csv.writer(fh)
                 writer.writerow(["unit", "imprint", "t", "n_omitted", "distance"])
-                writer.writerows(rows)
+                writer.writerows([str(r[0]).replace("\x00", ""), *r[1:]] for r in rows)
             if params["support_pdb"]:
                 _write_support_pdb(rows, paths["processed_pdb"], mode, out_dir / f"{stem}_support.pdb")
 

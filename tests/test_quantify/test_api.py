@@ -3,6 +3,7 @@ import pytest
 from quantify.api import (
     MapCapError,
     _model_atoms,
+    _write_site_dependence,
     load_ensemble,
     never_omitted,
     resolve_map_cap,
@@ -111,3 +112,29 @@ def test_altlocs_at_one_position_are_one_site(tmp_path):
     assert len(model["atoms"]) == 3
     assert model["altlocs"] == ["AB", "C"]
     assert model["sites"] == [0, 2]
+
+
+def test_site_dependence_csv_has_no_blank_altloc_nul(tmp_path):
+    import gemmi
+    import numpy as np
+
+    pdb = tmp_path / "m.pdb"
+    pdb.write_text(
+        "CRYST1   30.000   30.000   30.000  90.00  90.00  90.00 P 1           1\n"
+        "ATOM      1  CA  ALA A   1      10.000  10.000  10.000  1.00 20.00           C\n"
+        "HETATM    2  O   HOH W   9      13.000  10.000  10.000  1.00 20.00           O\n"
+        "END\n"
+    )
+    unit = "A|1|ALA|CA|\x00"  # gemmi's blank altloc, as in the omission map
+    grid = gemmi.FloatGrid(30, 30, 30)
+    grid.set_unit_cell(gemmi.UnitCell(30, 30, 30, 90, 90, 90))
+    rng = np.random.default_rng(0)
+    data = rng.normal(1.0, 0.1, (6, 30, 30, 30)).astype(np.float32)
+    paths = {"stem": "m", "original_pdb": pdb, "processed_pdb": pdb}
+    params = {"additives": [], "support_radius": 0.0, "support_max_dist": 6.0}
+    meta = {"omission_mode": "atoms"}
+    _write_site_dependence(params, data, grid, np.ones((30, 30, 30), np.float32), np.full((30, 30, 30), 0.1, np.float32),
+                           {unit: [0, 1, 2]}, paths, tmp_path, meta)
+    text = (tmp_path / "m_site_dependence.csv").read_text()
+    assert "\x00" not in text
+    assert "W|9|HOH|O|," in text and "A|1|ALA|CA|," in text
