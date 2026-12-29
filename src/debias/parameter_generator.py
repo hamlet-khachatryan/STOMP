@@ -10,7 +10,7 @@ import eliot
 import gemmi
 
 from debias.phenix_param_parser import ParameterFile
-from debias.omission_sampler import stochastic_omission_sampler
+from debias.omission_sampler import polymer_hetatm_ids, stochastic_omission_sampler
 from debias.config import (
     DebiasConfig,
     get_backend,
@@ -193,6 +193,13 @@ def generate_parameter_files(
 
     pdb_params = ParameterFile()
     pdb_params.load_from_path(str(PARAM_TEMPLATES / "pdbtools_template.params"))
+    kept = polymer_hetatm_ids(gemmi.read_structure(str(crystal[1])))
+    if kept:
+        selection = _format_selection(kept, "amino_acids")
+        pdb_params.set(
+            "modify.remove",
+            f"water or element H or element D or (hetero and not ({selection}))",
+        )
     pdb_params.set("output.prefix", str(dirs["processed"] / stem))
     pdb_params.save(str(dirs["processed"] / "pdbtools.params"))
 

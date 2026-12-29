@@ -15,6 +15,61 @@ AtomID = tuple[
 AnyID = Union[AtomID, AminoID]
 
 _TARGET_MAP_COUNT = 50
+_MAX_PEPTIDE_BOND = 1.7  # C-N distance in angstrom; an ideal peptide bond is 1.33
+
+
+def _is_bonded(atom: gemmi.Atom, positions: np.ndarray) -> bool:
+    """
+    True if any position is within C-N bonding distance of the atom
+    """
+
+    distances = np.linalg.norm(positions - np.array(atom.pos.tolist()), axis=1)
+    return bool((distances < _MAX_PEPTIDE_BOND).any())
+
+
+def polymer_hetatm_ids(structure: gemmi.Structure) -> List[AminoID]:
+    """
+    IDs of HETATM residues that are part of a polymer chain, e.g. MSE
+
+    A residue counts if gemmi classifies it as polymer, or if it is bonded to the backbone
+    C or N of its chain. gemmi alone takes a HETATM residue with a standard name, including
+    SEC, PYL and UNK, for a buffer molecule and ends the polymer there.
+    """
+
+    typed = structure.clone()  # setup_entities would change how the caller's structure is written
+    typed.setup_entities()
+    kept: List[AminoID] = []
+    for model in typed:
+        for chain in model:
+            polymer = [
+                r.het_flag == "A" or r.entity_type == gemmi.EntityType.Polymer
+                for r in chain
+            ]
+            queue = [r for r, is_polymer in zip(chain, polymer) if is_polymer]
+            # follow C-N bonds outwards from the polymer, e.g. through SEC-SEC
+            while queue:
+                backbone = {
+                    element: np.array(
+                        [a.pos.tolist() for r in queue for a in r if a.name == element]
+                    ).reshape(-1, 3)
+                    for element in ("C", "N")
+                }
+                queue = []
+                for i, residue in enumerate(chain):
+                    if not polymer[i] and any(
+                        _is_bonded(atom, backbone[partner])
+                        for atom in residue
+                        for element, partner in (("C", "N"), ("N", "C"))
+                        if atom.element.name == element
+                    ):
+                        polymer[i] = True
+                        queue.append(residue)
+            kept.extend(
+                (chain.name, r.seqid.num, r.name)
+                for r, is_polymer in zip(chain, polymer)
+                if is_polymer and r.het_flag != "A"
+            )
+    return list(dict.fromkeys(kept))
 
 
 @overload
@@ -42,13 +97,17 @@ def extract_ids(
     """
 
     structure = gemmi.read_structure(str(structure_path))
+    kept = set(polymer_hetatm_ids(structure))
     seen: set = set()
     out: List[AnyID] = []
 
     for model in structure:
         for chain in model:
             for residue in chain:
-                if residue.het_flag == "A":
+                if (
+                    residue.het_flag == "A"
+                    or (chain.name, residue.seqid.num, residue.name) in kept
+                ):
                     if mode == "amino_acids":
                         tid: AminoID = (chain.name, residue.seqid.num, residue.name)
                         if tid not in seen:

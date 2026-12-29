@@ -1,3 +1,4 @@
+import gemmi
 import pytest
 from pathlib import Path
 from src.debias import omission_sampler as sample
@@ -112,3 +113,68 @@ def test_block_sizes_differ_by_at_most_one():
     sizes = [len(s) for s in selections]
     assert len(sizes) == 2 * 7
     assert max(sizes) - min(sizes) <= 1
+
+
+def test_extract_ids_keeps_hetatm_residue_of_polymer(tmp_path):
+    st = gemmi.read_structure(PDB_TEST)
+    chain = st[0]["A"]
+    residue = chain[len(chain) // 2]
+    residue.name = "MSE"
+    residue.het_flag = "H"
+    model = tmp_path / "mse.pdb"
+    st.write_pdb(str(model))
+
+    ids = sample.extract_ids(model, mode="amino_acids")
+    assert ("A", residue.seqid.num, "MSE") in ids
+    assert len(ids) == len(sample.extract_ids(PDB_TEST, mode="amino_acids"))
+    assert not {i[2] for i in ids} & {"HOH", "EDO", "LIG"}
+
+
+@pytest.mark.parametrize("ending", ["ter", "no_ter", "cif"])
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["SEP", "TPO", "PTR", "CSO", "KCX", "LLP", "MLY", "HYP", "DAL", "CRO"],
+        ["SEC", "MSE", "PYL", "SEP"],  # gemmi ends the polymer at a HETATM SEC or PYL
+        ["UNK", "ZZZ", "ALA", "MSE"],  # unknown and standard names
+    ],
+)
+def test_extract_ids_keeps_every_bonded_hetatm_residue(tmp_path, names, ending):
+    st = gemmi.read_structure(PDB_TEST)
+    chain = st[0]["A"]
+    indices = [0, len(chain) - 1, *range(20, 20 + 2 * len(names), 2)][: len(names)]
+    expected = set()
+    for i, name in zip(indices, names):
+        chain[i].name = name
+        chain[i].het_flag = "H"
+        expected.add(("A", chain[i].seqid.num, name))
+    model = tmp_path / ("m.cif" if ending == "cif" else "m.pdb")
+    if ending == "cif":
+        st.setup_entities()
+        st.make_mmcif_document().write_file(str(model))
+    else:
+        st.write_pdb(str(model))
+    if ending == "no_ter":
+        lines = model.read_text().splitlines(True)
+        model.write_text("".join(x for x in lines if not x.startswith("TER")))
+
+    assert set(sample.polymer_hetatm_ids(gemmi.read_structure(str(model)))) == expected
+    ids = sample.extract_ids(model, mode="amino_acids")
+    assert expected <= set(ids)
+    assert len(ids) == len(sample.extract_ids(PDB_TEST, mode="amino_acids"))
+
+
+@pytest.mark.parametrize("name", ["GLU", "MSE", "ZZZ"])
+def test_extract_ids_ignores_free_amino_acid(tmp_path, name):
+    st = gemmi.read_structure(PDB_TEST)
+    chain = st[0]["A"]
+    free = chain[40].clone()
+    free.name = name
+    free.het_flag = "H"
+    free.seqid = gemmi.SeqId(9000, " ")
+    for atom in free:
+        atom.pos += gemmi.Position(40, 40, 40)
+    chain.add_residue(free, -1)
+    model = tmp_path / "free.pdb"
+    st.write_pdb(str(model))
+    assert sample.polymer_hetatm_ids(gemmi.read_structure(str(model))) == []

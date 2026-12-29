@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 
+import gemmi
 import pytest
 
 from debias.api import generate_slurm_job, load_debias_config
@@ -157,3 +158,19 @@ def test_omission_map_written_after_job_files(make_cfg, monkeypatch):
     generate_slurm_job(cfg)
     n_jobs = len(list((_crystal_dir(cfg) / "params").glob("*.json")))
     assert len(seen["jobs"]) == n_jobs > 0
+
+
+def test_phenix_preprocessing_keeps_hetatm_residue_of_polymer(tmp_path, make_cfg):
+    st = gemmi.read_structure(str(TEST_PDB))
+    chain = st[0]["A"]
+    residue = chain[len(chain) // 2]
+    residue.name = "MSE"
+    residue.het_flag = "H"
+    model = tmp_path / f"{STEM}.pdb"
+    st.write_pdb(str(model))
+
+    cfg = make_cfg("phenix", extra=[f"debias.structure_path={model}"])
+    generate_slurm_job(cfg)
+    text = (_crystal_dir(cfg) / "processed" / "pdbtools.params").read_text()
+    assert "hetero and not" in text
+    assert f"(chain A and resid {residue.seqid.num})" in text
