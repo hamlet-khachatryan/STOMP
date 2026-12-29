@@ -101,7 +101,7 @@ def test_preprocess_removes_water_in_atom_records(tmp_path):
     assert {r.name for r in out[0]["A"]} == {"SER"}
 
 
-def test_preprocess_removes_hetatm_residue_inside_polymer(tmp_path):
+def test_preprocess_keeps_hetatm_residue_inside_polymer(tmp_path):
     st = _structure([("A", [1, 2, 3])])
     for res in st[0]["A"]:
         res.het_flag = "A"
@@ -111,7 +111,9 @@ def test_preprocess_removes_hetatm_residue_inside_polymer(tmp_path):
     st.write_pdb(str(src))
     updated = preprocess_model(src, tmp_path / "out", "x")
     out = gemmi.read_structure(str(updated))
-    assert _residue_numbers(out) == {1, 3}
+    assert _residue_numbers(out) == {1, 2, 3}
+    assert out[0]["A"][1].name == "MSE"
+    assert out[0]["A"][1].het_flag == "A"
 
 
 def test_preprocess_original_is_byte_copy(tmp_path):

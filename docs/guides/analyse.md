@@ -79,7 +79,7 @@ Written to `<crystal>/analyse_results/`:
 |---|---|
 | `{stem}_atoms.csv` | Per-atom `ball_mean`, `radial_contrast`, `ball_threshold`, `contrast_threshold` (NaN for protein atoms), `passes`; `score` is the ball mean (protein) or radial contrast (waters, ions, ligands); MUSE-only columns are NaN |
 | `{stem}_residues.csv` | Per-residue MUSEm, min/median/max atom score, diagnostic counts |
-| `{stem}_summary.json` | Global statistics: OPIA, atom/residue counts, thresholds |
+| `{stem}_summary.json` | Global statistics: OPIA, atom/residue counts, thresholds, and the refinement backend, version and settings (`debias_run`, null for older runs) |
 | `{stem}_scored.pdb` | Original structure with MUSE scores in the B-factor column (×100) |
 
 ### Screening mode files

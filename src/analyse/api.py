@@ -340,6 +340,8 @@ def _analyse_single(
         summary["significance_alpha"] = significance_alpha
         summary["significance_snr_threshold"] = result.thresholds["ball_pooled"]
         summary["thresholds"] = result.thresholds
+        run_info = paths["metadata_dir"] / f"{stem}_run_info.json"
+        summary["debias_run"] = json.loads(run_info.read_text()) if run_info.exists() else None
         summary["note"] = (
             "score is the ball mean (protein) or radial contrast (waters, ions, ligands); "
             "MUSE-only fields (score_positive, score_negative, n_grid_points, "

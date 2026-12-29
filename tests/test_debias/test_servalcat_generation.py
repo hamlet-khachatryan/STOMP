@@ -2,11 +2,16 @@
 
 import json
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
+import gemmi
 import pytest
+from click.testing import CliRunner
 
 from debias.api import generate_slurm_job, load_debias_config
+from debias.cli import debias_cli
+from debias.omission_sampler import extract_ids
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "test_data"
 TEST_PDB = DATA_DIR / "test_model.pdb"
@@ -157,3 +162,68 @@ def test_omission_map_written_after_job_files(make_cfg, monkeypatch):
     generate_slurm_job(cfg)
     n_jobs = len(list((_crystal_dir(cfg) / "params").glob("*.json")))
     assert len(seen["jobs"]) == n_jobs > 0
+
+
+def test_phenix_preprocessing_keeps_hetatm_residue_of_polymer(tmp_path, make_cfg):
+    st = gemmi.read_structure(str(TEST_PDB))
+    chain = st[0]["A"]
+    residue = chain[len(chain) // 2]
+    residue.name = "MSE"
+    residue.het_flag = "H"
+    model = tmp_path / f"{STEM}.pdb"
+    st.write_pdb(str(model))
+
+    cfg = make_cfg("phenix", extra=[f"debias.structure_path={model}"])
+    generate_slurm_job(cfg)
+    text = (_crystal_dir(cfg) / "processed" / "pdbtools.params").read_text()
+    assert "hetero and not" in text
+    assert f"(chain A and resid {residue.seqid.num})" in text
+
+
+def test_cli_accepts_comma_separated_always_omit(tmp_path):
+    first, second = extract_ids(TEST_PDB, "amino_acids")[:2]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    result = CliRunner().invoke(
+        debias_cli,
+        [
+            "generate-params",
+            "--run_name", "sv",
+            "--structure_path", str(TEST_PDB),
+            "--reflections_path", str(TEST_MTZ),
+            "--work_dir", str(work_dir),
+            "--omit_type", "amino_acids",
+            "--iterations", "1",
+            "--always_omit", f"A {first[1]}, A {second[1]}",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    params = sorted((work_dir / "sv" / STEM / "params").glob("*.params"))
+    assert params
+    for path in params:
+        text = path.read_text()
+        assert f"(chain A and resid {first[1]})" in text
+        assert f"(chain A and resid {second[1]})" in text
+
+
+def _run_info(cfg):
+    path = _crystal_dir(cfg) / "metadata" / f"{STEM}_run_info.json"
+    return json.loads(path.read_text())
+
+
+def test_run_info_records_servalcat(make_cfg):
+    cfg = make_cfg(extra=["servalcat.ncycle=3"])
+    generate_slurm_job(cfg)
+    info = _run_info(cfg)
+    assert info["refinement_backend"] == "servalcat"
+    assert info["refinement_backend_version"] == version("servalcat")
+    assert info["refinement_settings"]["ncycle"] == 3
+
+
+def test_run_info_records_phenix(make_cfg):
+    cfg = make_cfg("phenix")
+    generate_slurm_job(cfg)
+    info = _run_info(cfg)
+    assert info["refinement_backend"] == "phenix"
+    assert info["refinement_backend_version"] == str(cfg.slurm.phenix_version)
+    assert info["refinement_settings"]["harmonic_restraints_sigma"] == 0.1

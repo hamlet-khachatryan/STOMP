@@ -1,3 +1,4 @@
+import gemmi
 import pytest
 from pathlib import Path
 from src.debias import omission_sampler as sample
@@ -112,3 +113,139 @@ def test_block_sizes_differ_by_at_most_one():
     sizes = [len(s) for s in selections]
     assert len(sizes) == 2 * 7
     assert max(sizes) - min(sizes) <= 1
+
+
+def test_extract_ids_keeps_hetatm_residue_of_polymer(tmp_path):
+    st = gemmi.read_structure(PDB_TEST)
+    chain = st[0]["A"]
+    residue = chain[len(chain) // 2]
+    residue.name = "MSE"
+    residue.het_flag = "H"
+    model = tmp_path / "mse.pdb"
+    st.write_pdb(str(model))
+
+    ids = sample.extract_ids(model, mode="amino_acids")
+    assert ("A", residue.seqid.num, "MSE") in ids
+    assert len(ids) == len(sample.extract_ids(PDB_TEST, mode="amino_acids"))
+    assert not {i[2] for i in ids} & {"HOH", "EDO", "LIG"}
+
+
+@pytest.mark.parametrize("ending", ["ter", "no_ter", "cif"])
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["SEP", "TPO", "PTR", "CSO", "KCX", "LLP", "MLY", "HYP", "DAL", "CRO"],
+        ["SEC", "MSE", "PYL", "SEP"],  # gemmi ends the polymer at a HETATM SEC or PYL
+        ["UNK", "ZZZ", "ALA", "MSE"],  # unknown and standard names
+    ],
+)
+def test_extract_ids_keeps_every_bonded_hetatm_residue(tmp_path, names, ending):
+    st = gemmi.read_structure(PDB_TEST)
+    chain = st[0]["A"]
+    indices = [0, len(chain) - 1, *range(20, 20 + 2 * len(names), 2)][: len(names)]
+    expected = set()
+    for i, name in zip(indices, names):
+        chain[i].name = name
+        chain[i].het_flag = "H"
+        expected.add(("A", chain[i].seqid.num, name))
+    model = tmp_path / ("m.cif" if ending == "cif" else "m.pdb")
+    if ending == "cif":
+        st.setup_entities()
+        st.make_mmcif_document().write_file(str(model))
+    else:
+        st.write_pdb(str(model))
+    if ending == "no_ter":
+        lines = model.read_text().splitlines(True)
+        model.write_text("".join(x for x in lines if not x.startswith("TER")))
+
+    assert set(sample.polymer_hetatm_ids(gemmi.read_structure(str(model)))) == expected
+    ids = sample.extract_ids(model, mode="amino_acids")
+    assert expected <= set(ids)
+    assert len(ids) == len(sample.extract_ids(PDB_TEST, mode="amino_acids"))
+
+
+@pytest.mark.parametrize("name", ["GLU", "MSE", "ZZZ"])
+def test_extract_ids_ignores_free_amino_acid(tmp_path, name):
+    st = gemmi.read_structure(PDB_TEST)
+    chain = st[0]["A"]
+    free = chain[40].clone()
+    free.name = name
+    free.het_flag = "H"
+    free.seqid = gemmi.SeqId(9000, " ")
+    for atom in free:
+        atom.pos += gemmi.Position(40, 40, 40)
+    chain.add_residue(free, -1)
+    model = tmp_path / "free.pdb"
+    st.write_pdb(str(model))
+    assert sample.polymer_hetatm_ids(gemmi.read_structure(str(model))) == []
+
+
+def _always_omitted(selector, mode):
+    """
+    Units present in every selection
+    """
+
+    selections = sample.stochastic_omission_sampler(
+        PDB_TEST,
+        omit_type=mode,
+        omit_fraction=0.1,
+        n_iterations=1,
+        always_omit=selector,
+        seed=1,
+    )
+    return set.intersection(*(set(s) for s in selections))
+
+
+def _residue_with_ca_altlocs():
+    """
+    (number, name) of a residue whose CA has altlocs A and B
+    """
+
+    ids = sample.extract_ids(PDB_TEST, mode="atoms")
+    return next((i[1], i[2]) for i in ids if i[0] == "A" and i[3:] == ("CA", "B"))
+
+
+@pytest.mark.parametrize(
+    "mode, template, keep",
+    [
+        ("amino_acids", "A {num}", lambda i: True),
+        ("amino_acids", "A {num} {name}", lambda i: True),
+        ("amino_acids", "A {num},", lambda i: True),
+        ("atoms", "A {num}", lambda i: True),
+        ("atoms", "A {num} {name}", lambda i: True),
+        ("atoms", "A {num} CA", lambda i: i[3] == "CA"),
+        ("atoms", "A {num} {name} CA", lambda i: i[3] == "CA"),
+        ("atoms", "A {num} {name} CA B", lambda i: i[3:] == ("CA", "B")),
+        ("atoms", "A {num} CA, ", lambda i: i[3] == "CA"),
+    ],
+)
+def test_always_omit_selector_matches(mode, template, keep, capsys):
+    num, name = _residue_with_ca_altlocs()
+    expected = {
+        i
+        for i in sample.extract_ids(PDB_TEST, mode=mode)
+        if i[:2] == ("A", num) and keep(i)
+    }
+    assert expected
+    assert _always_omitted(template.format(num=num, name=name), mode) == expected
+    assert "Warning" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "mode, template",
+    [
+        ("amino_acids", "A"),
+        ("atoms", "A"),
+        ("amino_acids", "A {num} CA"),
+        ("amino_acids", "A {num} {name} CA"),
+        ("amino_acids", "A {num} {name} CA B"),
+        ("amino_acids", "A {num} FOO"),
+        ("atoms", "A {num} FOO"),
+    ],
+)
+def test_always_omit_selector_without_match_warns(mode, template, capsys):
+    num, name = _residue_with_ca_altlocs()
+    selector = template.format(num=num, name=name)
+    assert _always_omitted(selector, mode) == set()
+    out = capsys.readouterr().out
+    assert f"Warning: always_omit selector '{selector}' matches nothing" in out

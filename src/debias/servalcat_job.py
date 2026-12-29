@@ -18,6 +18,8 @@ from typing import List, Optional
 
 import gemmi
 
+from debias.omission_sampler import polymer_hetatm_ids
+
 NO_ALTLOC = ("\x00", " ", "")
 REQUIRED_MAP_COLUMNS = ("FWT_nofill", "PHWT_nofill")
 
@@ -40,7 +42,8 @@ def preprocess_model(model_path: Path, processed_dir: Path, stem: str) -> Path:
     """
     Write ``{stem}_original{ext}`` and ``{stem}_updated{ext}`` to processed_dir.
 
-    The updated model has hydrogens, waters and hetero residues removed.
+    The updated model has hydrogens, waters and hetero residues removed, except
+    modified residues of a polymer chain, which are kept as ATOM records.
     Returns the updated model path.
     """
     model_path = Path(model_path)
@@ -51,12 +54,15 @@ def preprocess_model(model_path: Path, processed_dir: Path, stem: str) -> Path:
     shutil.copyfile(model_path, processed_dir / f"{stem}_original{ext}")
 
     structure = gemmi.read_structure(str(model_path))
+    kept = set(polymer_hetatm_ids(structure))
     structure.remove_hydrogens()
     structure.remove_waters()
     for model in structure:
         for chain in model:
             for i in reversed(range(len(chain))):
-                if chain[i].het_flag != "A":
+                if (chain.name, chain[i].seqid.num, chain[i].name) in kept:
+                    chain[i].het_flag = "A"  # written as ATOM, so it stays in the chain when read again
+                elif chain[i].het_flag != "A":
                     del chain[i]
     structure.remove_empty_chains()
     updated = processed_dir / f"{stem}_updated{ext}"

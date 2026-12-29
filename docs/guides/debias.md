@@ -162,7 +162,7 @@ Servalcat is a substitute for the same task, not an identical one:
 - **No automatic twin detection.** Servalcat's `--twin` is not switched on automatically for twinned data.
 - **IT92 scattering factors** are used, not `n_gaussian`.
 - **Intensities are used directly** when they are selected, either because no recognised amplitude pair exists or through `mtz_f_labels`, rather than being converted with French-Wilson as Phenix does. Amplitudes are used whenever a recognised pair exists (same detection order as Phenix).
-- Preprocessing is done with gemmi instead of `phenix.pdbtools` and `phenix.ready_set`, and the omitted atoms are deleted from the model rather than selected in a Phenix parameter file. A job whose selection matches no atoms still runs and prints a warning on stderr, because atoms that preprocessing removed, such as hydrogens, are legitimately absent.
+- Preprocessing is done with gemmi instead of `phenix.pdbtools` and `phenix.ready_set`, and the omitted atoms are deleted from the model rather than selected in a Phenix parameter file. A job whose selection matches no atoms still runs and prints a warning on stderr, because atoms that preprocessing removed, such as hydrogens, are legitimately absent. With both backends, waters, ligands, ions and hydrogens are removed, and modified residues of a polymer chain stored as HETATM (such as MSE) are kept and omitted like any other residue.
 - Refinement settings mirror the Phenix template: harmonic restraints at sigma 0.1 on every protein chain, no hydrogens, isotropic ADPs and 10 cycles. These are adjustable under `servalcat`.
 - Maps are read from the `FWT_nofill` / `PHWT_nofill` columns, which corresponds to the Phenix template's `fill_missing_f_obs = False`. A job fails if its MTZ lacks either column. `stomp-quantify` and `stomp-analyse` run unchanged on the result.
 - `phenix_version` is ignored.
@@ -287,12 +287,14 @@ Config overrides take precedence over auto-detection. Setting both columns expli
 
 ## `always_omit`
 
-Force specific residues/atoms to be omitted in every iteration — essential for unbiased ligand validation:
+Force specific residues/atoms to be omitted in every iteration — for example the residues around a site you want to check:
 
 ```yaml
 debias:
-  always_omit: "A 567, A 568"   # chain resnum [atom_name]
+  always_omit: "A 567, A 568"   # chain resnum [resname] [atom_name] [altloc]
 ```
+
+`A 567` selects the whole residue in both omission modes. In `atoms` mode, `A 567 CA` selects one atom. A selector that matches nothing prints a warning. Waters, ligands and ions are removed before refinement, so they are absent from every map and need no selector.
 
 ---
 
@@ -319,7 +321,8 @@ debias:
     │   ├── {stem}_original.pdb
     │   └── {stem}_updated.pdb
     ├── metadata/
-    │   └── {stem}_omission_map.json
+    │   ├── {stem}_omission_map.json
+    │   └── {stem}_run_info.json
     ├── params/
     │   ├── {stem}_0.params          # Phenix
     │   ├── {stem}_0.json            # Servalcat job file (replaces .params)

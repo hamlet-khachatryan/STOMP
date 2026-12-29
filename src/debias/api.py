@@ -103,7 +103,7 @@ def run_debias_generation(
     if iterations is not None:
         overrides.append(f"debias.iterations={iterations}")
     if always_omit:
-        overrides.append(f"debias.always_omit={always_omit}")
+        overrides.append(f"debias.always_omit='{always_omit}'")
     if seed is not None:
         overrides.append(f"debias.seed={seed}")
     if mtz_f_labels is not None:
