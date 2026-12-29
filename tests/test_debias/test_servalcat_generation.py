@@ -2,6 +2,7 @@
 
 import json
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import gemmi
@@ -203,3 +204,26 @@ def test_cli_accepts_comma_separated_always_omit(tmp_path):
         text = path.read_text()
         assert f"(chain A and resid {first[1]})" in text
         assert f"(chain A and resid {second[1]})" in text
+
+
+def _run_info(cfg):
+    path = _crystal_dir(cfg) / "metadata" / f"{STEM}_run_info.json"
+    return json.loads(path.read_text())
+
+
+def test_run_info_records_servalcat(make_cfg):
+    cfg = make_cfg(extra=["servalcat.ncycle=3"])
+    generate_slurm_job(cfg)
+    info = _run_info(cfg)
+    assert info["refinement_backend"] == "servalcat"
+    assert info["refinement_backend_version"] == version("servalcat")
+    assert info["refinement_settings"]["ncycle"] == 3
+
+
+def test_run_info_records_phenix(make_cfg):
+    cfg = make_cfg("phenix")
+    generate_slurm_job(cfg)
+    info = _run_info(cfg)
+    assert info["refinement_backend"] == "phenix"
+    assert info["refinement_backend_version"] == str(cfg.slurm.phenix_version)
+    assert info["refinement_settings"]["harmonic_restraints_sigma"] == 0.1

@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple
 import itertools
 import json
 import os
+from importlib.metadata import PackageNotFoundError, version
 
 import eliot
 import gemmi
@@ -172,6 +173,60 @@ def _resolve_labels(cfg: DebiasConfig, crystal: Tuple[str, str, str]) -> Tuple[s
     return f_label, rfree_label
 
 
+def _package_version(name: str) -> Optional[str]:
+    """
+    Installed version of a package, or None if it is not installed
+    """
+
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return None
+
+
+def _run_info(cfg: DebiasConfig, f_label: str, rfree_label: str) -> dict:
+    """
+    Refinement backend, version and settings of a run. The Phenix version is the
+    module version requested in the config, since Phenix is not available here
+    """
+
+    backend = get_backend(cfg.debias)
+    if backend == "servalcat":
+        backend_version = _package_version("servalcat")
+        settings = {
+            "ncycle": cfg.servalcat.ncycle,
+            "harmonic_sigma": cfg.servalcat.harmonic_sigma,
+            "no_solvent": cfg.servalcat.no_solvent,
+            "hydrogen": resolve_hydrogen(cfg.servalcat),
+            "adp": cfg.servalcat.adp,
+        }
+    else:
+        backend_version = str(cfg.slurm.phenix_version)
+        template = ParameterFile()
+        template.load_from_path(str(PARAM_TEMPLATES / "maps_template.params"))
+        refinement = "omit_map.boxing.refinement"
+        settings = {
+            "number_of_macro_cycles": template.get(f"{refinement}.main.number_of_macro_cycles"),
+            "harmonic_restraints_sigma": template.get(f"{refinement}.harmonic_restraints_sigma"),
+            "bulk_solvent_and_scale": template.get(f"{refinement}.main.bulk_solvent_and_scale"),
+            "exclude_bulk_solvent": template.get("omit_map.boxing.exclude_bulk_solvent"),
+        }
+    return {
+        "stomp_version": _package_version("stomp"),
+        "refinement_backend": backend,
+        "refinement_backend_version": backend_version,
+        "omission_type": resolve_omission_type(cfg.debias),
+        "refinement_settings": settings,
+        "omit_type": cfg.debias.omit_type,
+        "omit_fraction": cfg.debias.omit_fraction,
+        "iterations": cfg.debias.iterations,
+        "always_omit": cfg.debias.always_omit,
+        "seed": cfg.debias.seed,
+        "mtz_f_labels": f_label,
+        "mtz_rfree_label": rfree_label,
+    }
+
+
 def generate_parameter_files(
     cfg: DebiasConfig, dirs: dict, crystal: Tuple[str, str, str]
 ) -> List[Path]:
@@ -238,6 +293,9 @@ def generate_parameter_files(
 
     id_strings, mat = build_omission_matrix(sorted_ids, selections)
     sparse_map = omission_sparse_map(id_strings, mat)
+    save_omission_json(
+        dirs["metadata"] / f"{stem}_run_info.json", _run_info(cfg, f_label, rfree_label)
+    )
     save_omission_json(dirs["metadata"] / f"{stem}_omission_map.json", sparse_map)
 
     for i, selection in enumerate(selections):
@@ -325,6 +383,9 @@ def _generate_servalcat_job_files(
         os.replace(tmp_path, out_path)
         generated_files.append(out_path)
 
+    save_omission_json(
+        dirs["metadata"] / f"{stem}_run_info.json", _run_info(cfg, f_label, rfree_label)
+    )
     save_omission_json(dirs["metadata"] / f"{stem}_omission_map.json", sparse_map)
     return generated_files
 

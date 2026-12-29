@@ -321,7 +321,8 @@ debias:
     │   ├── {stem}_original.pdb
     │   └── {stem}_updated.pdb
     ├── metadata/
-    │   └── {stem}_omission_map.json
+    │   ├── {stem}_omission_map.json
+    │   └── {stem}_run_info.json
     ├── params/
     │   ├── {stem}_0.params          # Phenix
     │   ├── {stem}_0.json            # Servalcat job file (replaces .params)
