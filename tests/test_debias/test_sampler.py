@@ -178,3 +178,74 @@ def test_extract_ids_ignores_free_amino_acid(tmp_path, name):
     model = tmp_path / "free.pdb"
     st.write_pdb(str(model))
     assert sample.polymer_hetatm_ids(gemmi.read_structure(str(model))) == []
+
+
+def _always_omitted(selector, mode):
+    """
+    Units present in every selection
+    """
+
+    selections = sample.stochastic_omission_sampler(
+        PDB_TEST,
+        omit_type=mode,
+        omit_fraction=0.1,
+        n_iterations=1,
+        always_omit=selector,
+        seed=1,
+    )
+    return set.intersection(*(set(s) for s in selections))
+
+
+def _residue_with_ca_altlocs():
+    """
+    (number, name) of a residue whose CA has altlocs A and B
+    """
+
+    ids = sample.extract_ids(PDB_TEST, mode="atoms")
+    return next((i[1], i[2]) for i in ids if i[0] == "A" and i[3:] == ("CA", "B"))
+
+
+@pytest.mark.parametrize(
+    "mode, template, keep",
+    [
+        ("amino_acids", "A {num}", lambda i: True),
+        ("amino_acids", "A {num} {name}", lambda i: True),
+        ("amino_acids", "A {num},", lambda i: True),
+        ("atoms", "A {num}", lambda i: True),
+        ("atoms", "A {num} {name}", lambda i: True),
+        ("atoms", "A {num} CA", lambda i: i[3] == "CA"),
+        ("atoms", "A {num} {name} CA", lambda i: i[3] == "CA"),
+        ("atoms", "A {num} {name} CA B", lambda i: i[3:] == ("CA", "B")),
+        ("atoms", "A {num} CA, ", lambda i: i[3] == "CA"),
+    ],
+)
+def test_always_omit_selector_matches(mode, template, keep, capsys):
+    num, name = _residue_with_ca_altlocs()
+    expected = {
+        i
+        for i in sample.extract_ids(PDB_TEST, mode=mode)
+        if i[:2] == ("A", num) and keep(i)
+    }
+    assert expected
+    assert _always_omitted(template.format(num=num, name=name), mode) == expected
+    assert "Warning" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "mode, template",
+    [
+        ("amino_acids", "A"),
+        ("atoms", "A"),
+        ("amino_acids", "A {num} CA"),
+        ("amino_acids", "A {num} {name} CA"),
+        ("amino_acids", "A {num} {name} CA B"),
+        ("amino_acids", "A {num} FOO"),
+        ("atoms", "A {num} FOO"),
+    ],
+)
+def test_always_omit_selector_without_match_warns(mode, template, capsys):
+    num, name = _residue_with_ca_altlocs()
+    selector = template.format(num=num, name=name)
+    assert _always_omitted(selector, mode) == set()
+    out = capsys.readouterr().out
+    assert f"Warning: always_omit selector '{selector}' matches nothing" in out

@@ -19,7 +19,7 @@ All parameters for the three STOMP stages. CLI flags and YAML keys share the sam
 | `omit_type` | `str` | `"atoms"` | Structural unit to omit per iteration. Options: `amino_acids`, `atoms`. |
 | `omit_fraction` | `float` | `0.1` | Fraction of the structure omitted per iteration. Range: `(0, 1)`. |
 | `iterations` | `int` | `10` | Number of stochastic omission iterations. |
-| `always_omit` | `str` | `null` | Comma-separated selection string for atoms/residues omitted in every iteration, e.g. `"A 567, A 234"`. |
+| `always_omit` | `str` | `null` | Comma-separated selection string for atoms/residues omitted in every iteration, e.g. `"A 567, A 234"`. `A 567` selects a whole residue; `A 567 CA` selects one atom in `atoms` mode. |
 | `seed` | `int` | `42` | Random seed for reproducibility of the omission mask. |
 | `structure_path` | `str` | `null` | Absolute path to the input PDB or CIF file. Required if `screening_path` is not set. |
 | `reflections_path` | `str` | `null` | Absolute path to the input MTZ reflections file. Required if `screening_path` is not set. |

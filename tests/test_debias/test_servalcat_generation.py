@@ -6,8 +6,11 @@ from pathlib import Path
 
 import gemmi
 import pytest
+from click.testing import CliRunner
 
 from debias.api import generate_slurm_job, load_debias_config
+from debias.cli import debias_cli
+from debias.omission_sampler import extract_ids
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "test_data"
 TEST_PDB = DATA_DIR / "test_model.pdb"
@@ -174,3 +177,29 @@ def test_phenix_preprocessing_keeps_hetatm_residue_of_polymer(tmp_path, make_cfg
     text = (_crystal_dir(cfg) / "processed" / "pdbtools.params").read_text()
     assert "hetero and not" in text
     assert f"(chain A and resid {residue.seqid.num})" in text
+
+
+def test_cli_accepts_comma_separated_always_omit(tmp_path):
+    first, second = extract_ids(TEST_PDB, "amino_acids")[:2]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    result = CliRunner().invoke(
+        debias_cli,
+        [
+            "generate-params",
+            "--run_name", "sv",
+            "--structure_path", str(TEST_PDB),
+            "--reflections_path", str(TEST_MTZ),
+            "--work_dir", str(work_dir),
+            "--omit_type", "amino_acids",
+            "--iterations", "1",
+            "--always_omit", f"A {first[1]}, A {second[1]}",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    params = sorted((work_dir / "sv" / STEM / "params").glob("*.params"))
+    assert params
+    for path in params:
+        text = path.read_text()
+        assert f"(chain A and resid {first[1]})" in text
+        assert f"(chain A and resid {second[1]})" in text

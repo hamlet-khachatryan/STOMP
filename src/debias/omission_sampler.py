@@ -142,6 +142,19 @@ def _order_preserving_dedupe(items: Sequence[object]) -> List[object]:
     return list(dict.fromkeys(items))
 
 
+def _selector_matches(selector: tuple, unit: "AnyID") -> bool:
+    """
+    True if selector is (chain, number), optionally followed by residue name, atom name
+    and altloc, or (chain, number, atom name) for an atom unit
+    """
+
+    if len(selector) < 2:
+        return False
+    if unit[: len(selector)] == selector:
+        return True
+    return len(selector) == 3 and len(unit) == 5 and (*unit[:2], unit[3]) == selector
+
+
 def _apply_always_omit_selectors(
     all_ids: Sequence["AnyID"], always_omit: Optional[str] = None
 ):
@@ -152,14 +165,18 @@ def _apply_always_omit_selectors(
     if not always_omit:
         return [], list(all_ids)
 
-    always_omit_formated = [
-        tuple([int(p) if i == 1 else p for i, p in enumerate(s.strip().split())])
-        for s in always_omit.split(",")
-    ]
+    matched = set()
+    for text in always_omit.split(","):
+        selector = tuple(int(p) if i == 1 else p for i, p in enumerate(text.split()))
+        if not selector:
+            continue
+        hits = [x for x in all_ids if _selector_matches(selector, x)]
+        if not hits:
+            print(f"Warning: always_omit selector '{text.strip()}' matches nothing")
+        matched.update(hits)
 
-    sel_set = set(always_omit_formated)
-    selectors_in = [s for s in always_omit_formated if s in all_ids]
-    remaining = [x for x in all_ids if x not in sel_set]
+    selectors_in = [x for x in all_ids if x in matched]
+    remaining = [x for x in all_ids if x not in matched]
     return selectors_in, remaining
 
 

@@ -162,7 +162,7 @@ def generate_params(
     if omit_fraction is not None:
         overrides.append(f"debias.omit_fraction={omit_fraction}")
     if always_omit is not None:
-        overrides.append(f"debias.always_omit={always_omit}")
+        overrides.append(f"debias.always_omit='{always_omit}'")
     if iterations is not None:
         overrides.append(f"debias.iterations={iterations}")
     if seed is not None:

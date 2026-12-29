@@ -287,12 +287,14 @@ Config overrides take precedence over auto-detection. Setting both columns expli
 
 ## `always_omit`
 
-Force specific residues/atoms to be omitted in every iteration — essential for unbiased ligand validation:
+Force specific residues/atoms to be omitted in every iteration — for example the residues around a site you want to check:
 
 ```yaml
 debias:
-  always_omit: "A 567, A 568"   # chain resnum [atom_name]
+  always_omit: "A 567, A 568"   # chain resnum [resname] [atom_name] [altloc]
 ```
+
+`A 567` selects the whole residue in both omission modes. In `atoms` mode, `A 567 CA` selects one atom. A selector that matches nothing prints a warning. Waters, ligands and ions are removed before refinement, so they are absent from every map and need no selector.
 
 ---
 
